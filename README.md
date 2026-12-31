@@ -112,7 +112,8 @@ page, put it in Applications, and do step 3 as well.
   too, and so has every window that changes data. An SQL tab on MySQL or MariaDB without a chosen
   database shows where its session really is, also after a typed `USE`.
 - **Database Navigator**: connection → databases → tables/views, loaded lazily when expanded.
-  An icon shows the type of each connection: My (MySQL), Ma (MariaDB) or Pg (PostgreSQL).
+  An icon shows the type of each connection: a dolphin (MySQL), a seal (MariaDB) or an elephant
+  (PostgreSQL).
   The + makes a new connection, as File > New connection does.
   For PostgreSQL the middle level lists the schemas of the one database you connect to.
   Right-click for context menus, double-click a table to open its data.

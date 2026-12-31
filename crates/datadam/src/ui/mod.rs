@@ -15,6 +15,7 @@ pub mod footer;
 pub mod format;
 pub mod frozen;
 pub mod highlight;
+pub mod icon;
 pub mod navigator;
 pub mod pane_click;
 pub mod place;

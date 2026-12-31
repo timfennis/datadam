@@ -186,10 +186,10 @@ fn every_kind_of_tab_has_the_bar() {
         for driver in DriverKind::ALL {
             let (mut app, conn) = with(driver, "Bob-db", mode);
             let (icon, server, schema, table, chosen) = match driver {
-                MySql => ("My", "3306", "shop", "› shop › klant", "› shop"),
-                MariaDb => ("Ma", "3306", "shop", "› shop › klant", "› shop"),
+                MySql => ("[MySql]", "3306", "shop", "› shop › klant", "› shop"),
+                MariaDb => ("[MariaDb]", "3306", "shop", "› shop › klant", "› shop"),
                 Postgres => (
-                    "Pg",
+                    "[Postgres]",
                     "5432",
                     "public",
                     "› shop › public › klant",
@@ -239,7 +239,7 @@ fn postgres_without_a_database_shows_that_of_the_user() {
     let conn = add(&mut app, connection);
     open_sql(&mut app, conn, None, "");
     let (_, shown) = texts(app, SIZE);
-    assert!(has(&shown, &["Pg", "Bob-db", "› bob"]), "{shown:?}");
+    assert!(has(&shown, &["[Postgres]", "Bob-db", "› bob"]), "{shown:?}");
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn a_tab_has_the_icon_the_title_the_name_and_the_mark() {
         let (mut app, conn) = with(Postgres, "Bob-db", mode);
         open_rows(&mut app, conn, "public", "klant", 2);
         let (_, shown) = texts(app, SIZE);
-        let mut tab = vec!["Pg", "public.klant", "· Bob-db"];
+        let mut tab = vec!["[Postgres]", "public.klant", "· Bob-db"];
         tab.extend(mark);
         tab.push("✕");
         assert!(has(&shown, &tab), "{tab:?} in {shown:?}");
@@ -281,7 +281,10 @@ fn an_sql_tab_has_the_name_once() {
     let (mut app, conn) = with(MySql, "Bob-db", Normal);
     open_sql(&mut app, conn, Some("shop"), "");
     let (_, shown) = texts(app, SIZE);
-    assert!(has(&shown, &["My", "SQL", "· Bob-db", "✕"]), "{shown:?}");
+    assert!(
+        has(&shown, &["[MySql]", "SQL", "· Bob-db", "✕"]),
+        "{shown:?}"
+    );
     assert!(!shown.iter().any(|t| t.contains("SQL: ")), "{shown:?}");
 }
 
@@ -353,7 +356,10 @@ fn without_a_name_the_server_is_not_repeated() {
     delete_row(&mut app, tab);
     let (_, shown) = texts(app, SIZE);
     let name = "root@db.example.com:3306";
-    assert!(has(&shown, &["My", name, "› shop › klant"]), "{shown:?}");
+    assert!(
+        has(&shown, &["[MySql]", name, "› shop › klant"]),
+        "{shown:?}"
+    );
     assert!(!shown.iter().any(|t| t == "db.example.com:3306"));
     let question = below(&shown, "Delete row?").join(" ");
     assert_eq!(question.matches("db.example.com").count(), 1, "{question}");
@@ -379,7 +385,13 @@ async fn a_changed_connection_shows_at_once() {
     assert!(
         has(
             &shown,
-            &["My", "Production", "› no database", server, "⚠ Cautious"]
+            &[
+                "[MySql]",
+                "Production",
+                "› no database",
+                server,
+                "⚠ Cautious"
+            ]
         ),
         "{shown:?}"
     );
@@ -843,7 +855,10 @@ fn a_narrow_pane_keeps_the_mode_and_the_name() {
                 // No part that has only room for dots, and the name stays.
                 let at = shown.iter().position(|t| t == mode).unwrap();
                 let tab = shown.iter().position(|t| t == "✕").unwrap();
-                let bar: Vec<_> = shown[tab + 1..at].iter().filter(|t| *t != "Pg").collect();
+                let bar: Vec<_> = shown[tab + 1..at]
+                    .iter()
+                    .filter(|t| *t != "[Postgres]")
+                    .collect();
                 assert!(!bar.iter().any(|t| *t == "…"), "{ratio}: {bar:?}");
                 let start: String = bar[0].chars().take_while(|c| *c != '…').collect();
                 assert!(!start.is_empty() && name.starts_with(&start), "{bar:?}");
@@ -898,7 +913,7 @@ fn long_names_keep_the_connection_and_the_buttons() {
                 .expect("the mode");
             let icon = shown[..mode]
                 .iter()
-                .rposition(|t| t == "My" || t == "Pg")
+                .rposition(|t| t == "[MySql]" || t == "[Postgres]")
                 .unwrap();
             let bar = &shown[icon + 1..mode];
             assert_eq!(bar.len(), 3, "{bar:?}");
@@ -980,7 +995,10 @@ fn the_name_is_the_last_to_be_shortened() {
         open_rows(&mut app, conn, "public", table, 2);
         let (_, shown) = texts(app, (width as f32, 600.0));
         let mode = shown.iter().position(|t| t == "🔒 Read only").unwrap();
-        let icon = shown[..mode].iter().rposition(|t| t == "Pg").unwrap();
+        let icon = shown[..mode]
+            .iter()
+            .rposition(|t| t == "[Postgres]")
+            .unwrap();
         let cut: Vec<bool> = shown[icon + 1..mode]
             .iter()
             .map(|t| t.contains('…'))
@@ -1447,7 +1465,7 @@ const LONG: &str = "Productiedatabase van de klantenservice in Hilversum en omge
 /// The texts of the bar: those after the button that closes the last tab.
 fn bar_of(texts: &[String]) -> Vec<String> {
     let close = texts.iter().rposition(|t| t == "✕").expect("a tab");
-    let bar = texts[close + 1..].iter().filter(|t| *t != "Pg");
+    let bar = texts[close + 1..].iter().filter(|t| *t != "[Postgres]");
     let end = |t: &&String| !t.contains("Run") && !t.contains("Database:");
     bar.take_while(end).cloned().collect()
 }

@@ -4,9 +4,11 @@ mod window;
 
 use datadam::app::{Action, App, Menu, Message};
 use datadam::ui::connection_dialog::{DialogMessage, TestState};
+use datadam::ui::icon::Icon;
 use datadam_core::domain::{ConnectionConfig, ConnectionMode, DriverKind};
 use iced::keyboard::key::Named;
 use iced::{Event, Point, Rectangle, Size, mouse};
+use iced_test::selector::Candidate;
 use window::Window;
 
 /// Without animations: a dialog that is still moving in would miss a click.
@@ -275,19 +277,85 @@ fn the_submenu_stays_inside_the_window() {
     }
 }
 
+const ICONS: [(DriverKind, Icon); 3] = [
+    (DriverKind::MySql, Icon::MySql),
+    (DriverKind::MariaDb, Icon::MariaDb),
+    (DriverKind::Postgres, Icon::Postgres),
+];
+
 #[test]
 fn the_navigator_shows_the_type_as_an_icon() {
-    for (kind, letters) in [
-        (DriverKind::MySql, "My"),
-        (DriverKind::MariaDb, "Ma"),
-        (DriverKind::Postgres, "Pg"),
-    ] {
+    for (kind, icon) in ICONS {
         let mut app = app();
         let mut connection = ConnectionConfig::new(kind);
         connection.name = "shop".into();
         app.config.upsert(connection);
-        let window = Window::new(app, WINDOW);
-        assert!(window.shows(letters) && !window.shows(kind.label()));
+        let mut window = Window::new(app, WINDOW);
+        for (_, other) in ICONS {
+            let found = window.with_id(other.id());
+            assert_eq!(found.is_some(), other == icon, "{kind:?}: {other:?}");
+        }
+        assert!(!window.shows(kind.label()));
+        // It is really drawn, in its own colour.
+        let bounds = window.with_id(icon.id()).unwrap();
+        for theme in [iced::Theme::Light, iced::Theme::Dark] {
+            let pixels = window.pixels(&theme, 2.0).part(bounds);
+            let drawn = count(&pixels, icon.color(&theme));
+            assert!(drawn > 50, "{icon:?}, {theme}: {drawn}");
+        }
+    }
+}
+
+/// How many pixels have about this colour.
+fn count(pixels: &[[u8; 3]], color: iced::Color) -> usize {
+    let color = color.into_rgba8();
+    let near = |p: &&[u8; 3]| (0..3).all(|i| p[i].abs_diff(color[i]) < 8);
+    pixels.iter().filter(near).count()
+}
+
+/// Its strong background would hide the colours of the icons.
+#[test]
+fn an_icon_on_a_primary_button_has_the_colour_of_its_text() {
+    let mut window = Window::new(app(), WINDOW);
+    for theme in [iced::Theme::Light, iced::Theme::Dark] {
+        let text = theme.extended_palette().primary.base.text;
+        let pixels = window.pixels(&theme, 2.0);
+        for (_, icon) in ICONS {
+            let bounds = window.with_id(icon.id()).expect("the icon");
+            let drawn = count(&pixels.part(bounds), text);
+            assert!(drawn > 50, "{icon:?}, {theme}: {drawn}");
+        }
+    }
+}
+
+/// The button of the chosen type is a primary one.
+#[test]
+fn the_icon_of_the_chosen_type_has_the_colour_of_its_text() {
+    for (kind, icon) in ICONS {
+        let mut app = app();
+        let _ = app.update(Message::Do(Action::NewConnection(kind)));
+        let mut window = Window::new(app, WINDOW);
+        for theme in [iced::Theme::Light, iced::Theme::Dark] {
+            let text = theme.extended_palette().primary.base.text;
+            let pixels = window.pixels(&theme, 2.0);
+            for (_, other) in ICONS {
+                // The last one: the welcome screen behind the form has them too.
+                let found = window.select(move |candidate| match candidate {
+                    Candidate::Container { id, bounds, .. } => {
+                        (id == Some(&other.id())).then_some(bounds)
+                    }
+                    _ => None,
+                });
+                let bounds = *found.last().expect("the icon");
+                let color = if other == icon {
+                    text
+                } else {
+                    other.color(&theme)
+                };
+                let drawn = count(&pixels.part(bounds), color);
+                assert!(drawn > 50, "{kind:?}: {other:?}, {theme}: {drawn}");
+            }
+        }
     }
 }
 
@@ -372,18 +440,25 @@ fn with_connection(mode: ConnectionMode) -> Window {
 fn no_tooltip_covers_an_open_menu() {
     let marks = [
         ("+", ConnectionMode::Normal),
-        ("Pg", ConnectionMode::Normal),
+        ("[Postgres]", ConnectionMode::Normal),
         ("⚠", ConnectionMode::Cautious),
         ("🔒", ConnectionMode::ReadOnly),
     ];
+    let hover = |window: &mut Window, mark: &str| match mark {
+        "[Postgres]" => {
+            let icon = window.with_id(Icon::Postgres.id()).expect("the icon");
+            window.move_to(icon.center());
+        }
+        _ => window.hover(mark),
+    };
     for (mark, mode) in marks {
         let mut window = with_connection(mode);
-        window.hover(mark);
+        hover(&mut window, mark);
         assert!(!nothing_covers_the_menu(&mut window), "{mark}: no tooltip");
 
         // By mouse, and then on with the keyboard.
         for keys in [0, 1] {
-            window.hover(mark);
+            hover(&mut window, mark);
             let button = match mark {
                 "+" => mouse::Button::Left,
                 _ => mouse::Button::Right,
@@ -401,7 +476,7 @@ fn no_tooltip_covers_an_open_menu() {
         }
 
         // Without the menu it is back.
-        window.hover(mark);
+        hover(&mut window, mark);
         assert!(!nothing_covers_the_menu(&mut window), "{mark}: not back");
     }
 }

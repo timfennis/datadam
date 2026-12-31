@@ -3,7 +3,10 @@
 // Each test file uses its own part of this.
 #![allow(dead_code)]
 
+use std::cell::RefCell;
+
 use datadam::app::{App, Message};
+use datadam::ui::icon::Icon;
 use iced::advanced::renderer::Headless;
 use iced::advanced::widget::operation::{Outcome, black_box};
 use iced::advanced::widget::{Id, Operation};
@@ -132,9 +135,12 @@ impl Window {
     }
 
     pub fn bounds(&self, label: &str) -> Option<Rectangle> {
-        let settings = datadam::ui::style::settings();
-        let mut ui = iced_test::Simulator::with_size(settings, self.size, self.app.view());
-        ui.find(label).ok().map(|found| found.bounds())
+        let mut find = Selector::find(label);
+        self.look(&mut black_box(&mut find));
+        match find.finish() {
+            Outcome::Some(found) => found.map(|found| found.bounds()),
+            _ => None,
+        }
     }
 
     pub fn shows(&self, label: &str) -> bool {
@@ -208,7 +214,7 @@ impl Window {
         }
     }
 
-    /// All texts on the screen.
+    /// All texts on the screen, with an icon as its name: `[Postgres]`.
     pub fn texts(&self) -> Vec<String> {
         #[derive(Default)]
         struct Texts(Vec<String>);
@@ -217,15 +223,30 @@ impl Window {
                 operate(self);
             }
 
+            fn container(&mut self, id: Option<&Id>, _bounds: Rectangle) {
+                let icon = Icon::ALL.into_iter().find(|i| id == Some(&i.id()));
+                self.0.extend(icon.map(|i| format!("[{i:?}]")));
+            }
+
             fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
                 self.0.push(text.into());
             }
         }
-        let renderer = &mut headless();
-        let mut ui = UserInterface::build(self.app.view(), self.size, Cache::default(), renderer);
         let mut texts = Texts::default();
-        ui.operate(renderer, &mut texts);
+        self.look(&mut texts);
         texts.0
+    }
+
+    /// Runs an operation that only reads, on the window as if it just opened.
+    fn look(&self, operation: &mut dyn Operation) {
+        // One for each test: the first icon in a renderer makes it read all
+        // fonts of the computer, which is slow.
+        thread_local!(static RENDERER: RefCell<iced::Renderer> = RefCell::new(headless()));
+        RENDERER.with_borrow_mut(|renderer| {
+            let view = self.app.view();
+            let mut ui = UserInterface::build(view, self.size, Cache::default(), renderer);
+            ui.operate(renderer, operation);
+        });
     }
 
     pub fn click_at(&mut self, position: Point) {

@@ -23,7 +23,7 @@ bytes = "1.11"
 deadpool = { version = "0.13", default-features = false, features = ["managed", "rt_tokio_1"] }
 directories = "6.0.0"
 futures-util = { version = "0.3", default-features = false }
-iced = { version = "0.14", features = ["tokio", "advanced", "canvas"] }
+iced = { version = "0.14", features = ["tokio", "advanced", "canvas", "svg"] }
 iced_test = "0.14"
 jiff = "1.1.1"
 keyring = "4.2"

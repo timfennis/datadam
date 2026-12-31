@@ -9,7 +9,7 @@ use iced::widget::text::Wrapping;
 use iced::{Alignment, Element, Fill, Length};
 
 use crate::ui::anim::{self, Motion};
-use crate::ui::driver_icon::driver_icon;
+use crate::ui::driver_icon::{driver_icon, driver_icon_on_primary};
 use crate::ui::footer::with_footer;
 use crate::ui::{focus, style};
 use datadam_core::domain::{ConnectionConfig, ConnectionMode, DriverKind, is_this_computer};
@@ -216,10 +216,16 @@ impl ConnectionDialog {
         };
 
         let drivers = row(DriverKind::ALL.into_iter().map(|kind| {
-            let label = row![driver_icon(kind), text(kind.label())];
+            let chosen = self.cfg.driver == kind;
+            let icon = if chosen {
+                driver_icon_on_primary(kind)
+            } else {
+                driver_icon(kind)
+            };
+            let label = row![icon, text(kind.label())];
             button(label.spacing(6).align_y(Alignment::Center))
                 .padding([5, 7])
-                .style(style::toggle(self.cfg.driver == kind))
+                .style(style::toggle(chosen))
                 .on_press(DialogMessage::Driver(kind))
                 .into()
         }))
