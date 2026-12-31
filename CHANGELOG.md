@@ -10,7 +10,7 @@ The Database Navigator is calmer, shows more of the tree in less width, and find
 
 - Filter tables: a field above the tree that keeps the tables and views with that text in their name. It only looks in what is loaded, and asks the server for nothing. Ctrl+F, or Cmd+F on a Mac, goes to it from the navigator. Down goes to the first match, and Esc clears it. (by Tim Fennis)
 - While you scroll through a database, its row and that of its connection stay at the top. (by Tim Fennis)
-- An icon of our own for each type of database, also in the tabs, menus and dialogs: a dolphin for MySQL, a seal for MariaDB and an elephant for PostgreSQL. Databases, tables and views have icons in the same style. (by Tim Fennis)
+- A tile with coloured letters for each type of database, also in the tabs, menus and dialogs: My for MySQL, Ma for MariaDB and Pg for PostgreSQL. Databases, tables and views have icons of our own. (by Tim Fennis)
 - The status of a connection is a dot on its icon: green is connected, amber is connecting and red is failed. Without a connection the icon is dimmed. The tooltip of the icon says it in words. (by Tim Fennis)
 - The version of the server is at the right of its connection, and the number of tables and views at the right of each database that is loaded. (by Tim Fennis)
 - Lists fold open and closed smoothly, every time, and not only the first time. With animations off everything is there at once. (by Tim Fennis)

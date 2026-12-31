@@ -81,7 +81,7 @@ first, and an update to this file.
 | change what the SQL editor and the `WHERE` and `ORDER BY` fields suggest | `usecase/complete/` in `datadam-core`; the popup is `app/completion.rs` and `ui/completion.rs` in `crates/datadam/src/` |
 | change the `WHERE` and `ORDER BY` fields of the data viewer | `app/clause.rs` and `ui/clause_input.rs` in `crates/datadam/src/` |
 | change the tree of the navigator | which rows there are and how they fold is `app/tree.rs`, opening and closing by click and keeping the view and the selection in place is `app/navigator.rs`, the filter is `app/filter.rs`, and how they look is `ui/navigator.rs`, all in `crates/datadam/src/` |
-| add a database driver | a new adapter crate next to `datadam-mysql`, a `DriverKind`, a `Dialect` if its SQL differs, a field in `DriverConnector`, and an icon of our own in `assets/icons` and `ui/icon.rs` |
+| add a database driver | a new adapter crate next to `datadam-mysql`, a `DriverKind`, a `Dialect` if its SQL differs, a field in `DriverConnector`, and its letters in `ui/driver_icon.rs` with a colour in `ui/icon.rs` |
 
 ## Testing
 

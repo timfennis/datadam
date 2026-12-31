@@ -300,8 +300,10 @@ fn the_navigator_shows_the_type_as_an_icon() {
         let bounds = window.with_id(icon.id()).unwrap();
         for theme in [iced::Theme::Light, iced::Theme::Dark] {
             let pixels = window.pixels(&theme, 2.0).part(bounds);
-            let behind = theme.palette().background;
-            let color = datadam::ui::anim::mix(behind, icon.color(&theme), 0.5);
+            // Its tile has 15% of the colour, also dimmed.
+            let mix = datadam::ui::anim::mix;
+            let tile = mix(theme.palette().background, icon.color(&theme), 0.5 * 0.15);
+            let color = mix(tile, icon.color(&theme), 0.5);
             let drawn = count(&pixels, color);
             assert!(drawn > 50, "{icon:?}, {theme}: {drawn}");
         }

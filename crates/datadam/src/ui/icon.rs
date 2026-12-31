@@ -36,9 +36,9 @@ impl Icon {
 
     pub fn color(self, theme: &Theme) -> Color {
         let (dark, light) = match self {
-            Self::MySql => (iced::color!(0x74c7ec), iced::color!(0x096a8c)),
-            Self::MariaDb => (iced::color!(0xeba0ac), iced::color!(0xa63a5c)),
-            Self::Postgres => (iced::color!(0x8db8fb), iced::color!(0x3558b8)),
+            Self::MySql => (iced::color!(0x91d3f0), iced::color!(0x08607f)),
+            Self::MariaDb => (iced::color!(0xf1bbc3), iced::color!(0x993555)),
+            Self::Postgres => (iced::color!(0xadccfc), iced::color!(0x3355b2)),
             Self::Database => (iced::color!(0xf9e2af), iced::color!(0x805608)),
             Self::View => (iced::color!(0x94e2d5), iced::color!(0x0d6d66)),
             Self::Table | Self::Lock => return style::weak_color(theme),

@@ -12,11 +12,13 @@ use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, path::Arc};
 use iced::widget::canvas::{LineCap, Program};
 use iced::widget::{container, stack};
-use iced::{Color, Element, Fill, Length, Point, Radians, Rectangle, Renderer, Theme, Vector};
+use iced::{
+    Color, Element, Fill, Length, Point, Radians, Rectangle, Renderer, Size, Theme, Vector,
+};
 
 use crate::app::ROW;
-use crate::ui::driver_icon;
-use crate::ui::icon::{Icon, icon};
+use crate::ui::driver_icon::{self, dimmed_driver_icon};
+use datadam_core::domain::DriverKind;
 
 /// Reference point for looping animations (spinners), so they never jump.
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -242,12 +244,13 @@ pub enum Dot {
 
 /// The room of a [`status_badge`]: the icon at the left, and the dot with its
 /// ring over its bottom right corner. As high as its row.
-const BADGE: f32 = ROW;
+const BADGE: Size = Size::new(driver_icon::WIDTH + 6.0, ROW);
 const DOT: f32 = 8.0;
 const RING: f32 = 2.0;
-/// The middle of the dot. The last pixel of the ring would be below the row,
-/// and is cut off there: around it there is only the row.
-const DOT_AT: Point = Point::new(18.5, 19.0);
+/// The middle of the dot, as far out as it can be, to keep off the letters. The
+/// last pixels of the ring would be below the row, and are cut off there: around
+/// it there is only the row.
+const DOT_AT: Point = Point::new(24.0, 20.0);
 
 /// An icon with the status of its connection as a dot: pulsing amber while
 /// connecting, and with a "ping" right after it connects or fails. Without a
@@ -257,16 +260,16 @@ const DOT_AT: Point = Point::new(18.5, 19.0);
 /// theme, which the app does not know when it follows the system, and whether
 /// the mouse is on the row. The badge can tell: it is as high as the row.
 pub fn status_badge<'a, Message: 'a>(
-    kind: Icon,
+    kind: DriverKind,
     dot: Option<Dot>,
     since: Option<Instant>,
     motion: Motion,
     behind: impl Fn(&Theme, bool) -> Color + 'a,
 ) -> Element<'a, Message> {
     let alpha = if dot.is_some() { 1.0 } else { 0.5 };
-    let icon = container(icon(kind, driver_icon::WIDTH, alpha))
-        .width(BADGE)
-        .center_y(BADGE);
+    let icon = container(dimmed_driver_icon(kind, alpha))
+        .width(BADGE.width)
+        .center_y(BADGE.height);
     let Some(dot) = dot else {
         return icon.into();
     };
@@ -276,9 +279,9 @@ pub fn status_badge<'a, Message: 'a>(
         ping: motion.linear(since, 900),
         behind,
     })
-    .width(BADGE)
-    .height(BADGE);
-    // In a layer of its own: an image is above all drawings of its layer.
+    .width(BADGE.width)
+    .height(BADGE.height);
+    // In a layer of its own: a text is above all drawings of its layer.
     stack![icon, dot].into()
 }
 

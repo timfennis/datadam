@@ -229,7 +229,8 @@ impl Window {
         }
     }
 
-    /// All texts on the screen, with an icon as its name: `[Postgres]`.
+    /// All texts on the screen, with an icon as its name: `[Postgres]`. The
+    /// letters on that icon are not one of them.
     pub fn texts(&self) -> Vec<String> {
         #[derive(Default)]
         struct Texts(Vec<String>);
@@ -244,7 +245,15 @@ impl Window {
             }
 
             fn text(&mut self, _id: Option<&Id>, _bounds: Rectangle, text: &str) {
-                self.0.push(text.into());
+                let letters = match self.0.last().map(String::as_str) {
+                    Some("[MySql]") => "My",
+                    Some("[MariaDb]") => "Ma",
+                    Some("[Postgres]") => "Pg",
+                    _ => "",
+                };
+                if letters.is_empty() || text != letters {
+                    self.0.push(text.into());
+                }
             }
         }
         let mut texts = Texts::default();

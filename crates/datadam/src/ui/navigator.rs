@@ -17,7 +17,6 @@ use iced::{Alignment, Element, Fill, Font, Size};
 use crate::app::{Action, App, ConnState, ConnStatus, Load, Menu, Message, Node};
 use crate::app::{ROW, RowKind, TreeRow};
 use crate::ui::anim::{self, Dot};
-use crate::ui::driver_icon::animal;
 use crate::ui::icon::{Icon, icon};
 use crate::ui::place::one_line;
 use crate::ui::row_light::row_light;
@@ -293,7 +292,7 @@ fn connection_row(app: &App, id: ConnId) -> Element<'_, Message> {
     let behind = style::behind_row(highlight(app, &node));
     let badge = explained(
         app,
-        anim::status_badge(animal(driver), dot, state.since, app.motion, behind),
+        anim::status_badge(driver, dot, state.since, app.motion, behind),
         status_tip(driver, &state.status),
         tooltip::Position::Bottom,
     );

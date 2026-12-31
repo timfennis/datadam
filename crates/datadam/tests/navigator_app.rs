@@ -199,7 +199,7 @@ fn the_ring_has_the_colour_of_a_row_under_the_mouse() {
     let (app, id) = connected("Shop", ConnectionMode::Normal);
     let mut window = Window::new(app, SIZE);
     let icon = icon(&mut window, Icon::MySql);
-    let ring = icon.position() + iced::Vector::new(18.5, 12.0);
+    let ring = icon.position() + iced::Vector::new(24.0, 12.0);
     window.move_to(Point::new(icon.x + 60.0, icon.center_y()));
     for theme in THEMES {
         for selected in [false, true] {
@@ -257,15 +257,62 @@ fn the_status_is_a_dot_on_the_icon_with_a_ring_around_it() {
                     assert!(all.iter().any(|p| near(*p, half)), "{what}");
                     continue;
                 };
-                // Its middle is at (18.5, 17), and it is 8 wide.
+                // Its middle is at (24, 17), and it is 8 wide.
                 for by in [0.0, 3.0, -3.0] {
-                    assert!(near(at(18.5 + by, 17.0), dot), "{what}: {by}");
+                    assert!(near(at(24.0 + by, 17.0), dot), "{what}: {by}");
                 }
                 // Up and to the left the icon would be in the ring.
-                for (x, y) in [(13.5, 17.0), (18.5, 12.0), (15.0, 13.5)] {
+                for (x, y) in [(19.0, 17.0), (24.0, 12.0), (20.5, 13.5)] {
                     assert!(near(at(x, y), row), "{what}: {x}, {y}");
                 }
             }
+        }
+    }
+}
+
+/// Where the letters are is seen without the dot, on the dimmed icon.
+#[test]
+fn the_dot_covers_no_letter_and_not_the_name() {
+    for driver in DriverKind::ALL {
+        let mut app = app();
+        let id = add(&mut app, "Shop", ConnectionMode::Normal);
+        let mut connection = app.config.get(id).unwrap().clone();
+        connection.driver = driver;
+        app.config.upsert(connection);
+        let kind = match driver {
+            DriverKind::MySql => Icon::MySql,
+            DriverKind::MariaDb => Icon::MariaDb,
+            DriverKind::Postgres => Icon::Postgres,
+        };
+        let mut window = Window::new(app, SIZE);
+        let icon = icon(&mut window, kind);
+        // Without the border of the tile.
+        let inside = icon.shrink(1.5);
+        let name = window.bounds("Shop").expect("the name");
+        for theme in THEMES {
+            let mix = datadam::ui::anim::mix;
+            let full = kind.color(&theme);
+            let half = mix(theme.palette().background, full, 0.5 * 0.15);
+            let half = mix(half, full, 0.5);
+            // Not the edge of a letter, that differs more once it is not dimmed.
+            let all_of = |p: [u8; 3], c: iced::Color| {
+                let c = c.into_rgba8();
+                (0..3).all(|i| p[i].abs_diff(c[i]) < 4)
+            };
+            window.app.conns.entry(id).or_default().status = ConnStatus::Disconnected;
+            let without = window.pixels(&theme, 4.0).part(inside);
+            window.app.conns.entry(id).or_default().status = ConnStatus::Failed("no".into());
+            let pixels = window.pixels(&theme, 4.0);
+            let with = pixels.part(inside);
+            let letters = without.iter().zip(&with).filter(|(p, _)| all_of(**p, half));
+            let (seen, covered): (Vec<_>, Vec<_>) = letters.partition(|(_, p)| near(**p, full));
+            assert!(seen.len() > 100, "{driver:?}, {theme}: {}", seen.len());
+            assert!(covered.is_empty(), "{driver:?}, {theme}: {}", covered.len());
+            // Two pixels of nothing before the name.
+            let beside = Rectangle::new(Point::new(name.x - 2.0, icon.y - 3.0), (2.0, 24.0).into());
+            let row = theme.palette().background;
+            let beside = pixels.part(beside);
+            assert!(beside.iter().all(|p| near(*p, row)), "{driver:?}, {theme}");
         }
     }
 }

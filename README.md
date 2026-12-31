@@ -115,8 +115,7 @@ page, put it in Applications, and do step 3 as well.
 - **Database Navigator**: connection → databases → tables/views, loaded lazily when expanded.
   The field above it keeps the tables and views with some text in their name. It only looks in
   what is loaded.
-  An icon shows the type of each connection: a dolphin (MySQL), a seal (MariaDB) or an elephant
-  (PostgreSQL).
+  An icon shows the type of each connection: My (MySQL), Ma (MariaDB) or Pg (PostgreSQL).
   The dot on it is the status: green is connected, amber is connecting and red is failed. Without a
   connection the icon is dimmed. While you scroll, the rows of the database and the connection you
   are in stay at the top.
