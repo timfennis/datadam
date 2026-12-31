@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
 use iced::mouse::Interaction;
+use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
     button, column, container, mouse_area, responsive, row, rule, scrollable, space, text, tooltip,
 };
@@ -21,8 +22,10 @@ use crate::ui::icon::{Icon, icon};
 use crate::ui::place::one_line;
 use crate::ui::row_light::row_light;
 use crate::ui::rows_at::{LineAt, RowAt, rows_at};
+use crate::ui::stays::{Settle, stays};
 use crate::ui::style;
 use crate::ui::text_width::{measure, shorten, shorten_lines, shorten_middle};
+use crate::ui::thin_scroll::thin_scroll;
 use datadam_core::domain::{ConnId, ConnectionMode, DriverKind};
 use datadam_core::domain::{TableInfo, TableKind};
 
@@ -33,9 +36,10 @@ const GAP: f32 = 4.0;
 const NAME_GAP: f32 = 6.0;
 /// The same after the icon of a connection, which has room for its dot.
 const BADGE_GAP: f32 = 2.0;
-/// The room at the left of a row, and at the right, where the scrollbar is.
+/// The room at the left of a row, and at the right, where the scrollbar is. That
+/// takes the mouse there, and not further to the left.
 const LEFT: f32 = 4.0;
-const RIGHT: f32 = 12.0;
+const RIGHT: f32 = 6.0;
 
 /// Where the icons start on each level. A table has no arrow, so it can be
 /// closer to its database.
@@ -99,14 +103,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     // The height of an error depends on the width.
-    let tree = responsive(move |room| {
-        scrollable(container(tree(app, room)).padding(iced::Padding::ZERO.bottom(BOTTOM)))
-            .id(scroll_id())
-            .on_scroll(Message::NavigatorScrolled)
-            .height(Fill)
-            .width(Fill)
-            .into()
-    });
+    let tree = responsive(move |room| tree(app, room));
     column![header, progress, tree].spacing(4).into()
 }
 
@@ -116,25 +113,45 @@ fn limit_top(top: f32, tree_height: f32, view_height: f32) -> f32 {
     top.min(tree_height + BOTTOM - view_height).max(0.0)
 }
 
-/// The rows in view, with the lines between the levels. It is as high as all
-/// rows.
+/// The rows in view, with the lines between the levels, in something that
+/// scrolls as if all rows are there. Over it are the rows that stay.
 fn tree<'a>(app: &'a App, room: Size) -> Element<'a, Message> {
     let mut tree = app.tree(room.width);
     let lit = app.lit_level().map(RowKind::Node);
-    let lines = tree.lines().into_iter().map(|line| {
-        let row = &tree.rows[line.row];
-        LineAt {
-            // Under the middle of the arrow.
-            x: icon_x(row.depth) - GAP - ARROW / 2.0,
-            top: line.top,
-            height: line.height,
-            lit: lit.as_ref() == Some(&row.kind),
-        }
-    });
+    let line_of = |row: &TreeRow, top, height| LineAt {
+        // Under the middle of the arrow.
+        x: icon_x(row.depth) - GAP - ARROW / 2.0,
+        top,
+        height,
+        lit: lit.as_ref() == Some(&row.kind),
+    };
+    let lines = tree.lines().into_iter();
+    let lines = lines.map(|l| line_of(&tree.rows[l.row], l.top, l.height));
     let lines = lines.collect();
     let height = tree.height;
     let mut tables = Tables::default();
-    let top = limit_top(app.nav_view.top, height, room.height);
+    let settles = app.nav_settles(&tree);
+    let at_most = settles.map_or(f32::INFINITY, |(at_most, _)| at_most);
+    let top = limit_top(app.nav_view.top.min(at_most), height, room.height);
+
+    // iced scrolls by whole pixels.
+    let pinned = tree.pinned(top.round());
+    let stay = pinned.iter().enumerate().map(|(i, (row, at))| {
+        let row = &tree.rows[*row];
+        // The lines of the levels above it, which are those before it.
+        let above = pinned[..i].iter().map(|(row, _)| &tree.rows[*row]);
+        let lines = above.map(|row| line_of(row, 0.0, ROW)).collect();
+        let content = RowAt {
+            key: row_key(row),
+            top: 0.0,
+            height: ROW,
+            shown: ROW,
+            content: tree_row(app, row.clone(), &mut Tables::default()),
+        };
+        (*at, rows_at(vec![content], lines, ROW))
+    });
+    let stay = stay.collect();
+
     let in_view = tree.in_view(top - EXTRA, room.height + 2.0 * EXTRA);
     let rows = tree.rows.drain(in_view).map(|row| RowAt {
         key: row_key(&row),
@@ -143,7 +160,18 @@ fn tree<'a>(app: &'a App, room: Size) -> Element<'a, Message> {
         shown: row.shown,
         content: tree_row(app, row, &mut tables),
     });
-    rows_at(rows.collect(), lines, height)
+    let rows = rows_at(rows.collect(), lines, height);
+    let rows = scrollable(container(rows).padding(iced::Padding::ZERO.bottom(BOTTOM)))
+        .direction(Direction::Vertical(Scrollbar::hidden()))
+        .id(scroll_id())
+        .on_scroll(Message::NavigatorScrolled)
+        .height(Fill)
+        .width(Fill);
+    let settle = settles.map(|(at_most, last)| Settle {
+        at_most,
+        done: last.then_some(Message::NavigatorSettled),
+    });
+    thin_scroll(stays(rows, stay, settle), app.motion.enabled)
 }
 
 /// What makes a row the same one after the rows above it came or went.

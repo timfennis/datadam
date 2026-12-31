@@ -27,10 +27,12 @@ pub mod row_light;
 pub mod rows_at;
 pub mod scroll_at;
 pub mod sort_icon;
+pub mod stays;
 pub mod style;
 pub mod tab_strip;
 pub mod tabs;
 pub mod text_width;
+pub mod thin_scroll;
 pub mod updates;
 pub mod widgets;
 

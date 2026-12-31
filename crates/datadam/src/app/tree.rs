@@ -69,6 +69,11 @@ pub struct Fold {
     pub at: Instant,
 }
 
+/// Where in the view a row stays, below those of the levels above it.
+pub(super) fn place_at_top(row: &TreeRow) -> f32 {
+    row.depth as f32 * ROW
+}
+
 impl Tree {
     fn push(&mut self, kind: RowKind, depth: usize, parent: Option<Node>, height: f32) {
         self.rows.push(TreeRow {
@@ -82,12 +87,13 @@ impl Tree {
         self.height += height;
     }
 
-    /// Leaves `part` of the height of the rows from `first` on.
+    /// Leaves `part` of the height of the rows from `first` on, in whole pixels:
+    /// iced scrolls by those, and the rows below would shake against it.
     fn cut(&mut self, first: usize, part: f32) {
         let Some(top) = self.rows.get(first).map(|r| r.top) else {
             return;
         };
-        let end = top + (self.height - top) * part;
+        let end = top + ((self.height - top) * part).round();
         let kept = self.rows[first..].partition_point(|r| r.top < end);
         self.rows.truncate(first + kept);
         if let Some(last) = self.rows[first..].last_mut() {
@@ -115,6 +121,29 @@ impl Tree {
         let first = self.rows.partition_point(|r| r.top + r.shown <= top);
         let count = self.rows[first..].partition_point(|r| r.top < top + height);
         first..first + count
+    }
+
+    /// The rows that stay at the top of a view from `top` on, and where in it.
+    /// The next row of the same or a higher level pushes them up. The first covers
+    /// the second.
+    pub fn pinned(&self, top: f32) -> Vec<(usize, f32)> {
+        let mut pinned = Vec::new();
+        for line in self.lines() {
+            let row = &self.rows[line.row];
+            let place = place_at_top(row);
+            let end = line.top + line.height;
+            if row.top < top + place && end > top + place {
+                pinned.push((line.row, place.min(end - top - ROW)));
+            }
+        }
+        pinned
+    }
+
+    /// Where the list below a row ends, or the row itself without one.
+    pub fn list_end(&self, row: usize) -> f32 {
+        let own = &self.rows[row];
+        let line = self.lines().into_iter().find(|l| l.row == row);
+        line.map_or(own.top + own.shown, |l| l.top + l.height)
     }
 
     /// The lines of the nodes with rows below them.
@@ -310,8 +339,10 @@ impl App {
         }
         let (from, arrow) = (self.folded(node), self.arrow_turned(node));
         if open {
+            self.nav_closing.retain(|c| c.node != *node);
             self.expanded.insert(node.clone());
         } else {
+            self.nav_closes(node);
             self.expanded.remove(node);
         }
         self.fold(node.clone(), from, arrow);

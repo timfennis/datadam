@@ -115,7 +115,8 @@ fn halfway_a_fold_the_list_has_part_of_its_height() {
         check_places(&tree);
         // Below the connection, the database and a part of four tables.
         let below = row(&tree, &db(id, "b")).top;
-        assert!(near(below, 2.0 * ROW + part * 4.0 * ROW), "{below}");
+        let list = (part * 4.0 * ROW).round();
+        assert!(near(below, 2.0 * ROW + list), "{below}");
     }
 }
 
@@ -130,8 +131,9 @@ fn a_list_folds_inside_a_list_that_folds() {
     assert!(inner > 0.0 && inner < 1.0 && outer > 0.0 && outer < 1.0);
     let tree = app.tree(200.0);
     check_places(&tree);
-    let all = 2.0 * ROW + inner * 4.0 * ROW;
-    assert!(near(tree.height, ROW + outer * all), "{}", tree.height);
+    let all = 2.0 * ROW + (inner * 4.0 * ROW).round();
+    let shown = (outer * all).round();
+    assert!(near(tree.height, ROW + shown), "{}", tree.height);
 }
 
 #[test]
@@ -330,7 +332,7 @@ fn a_line_goes_from_an_open_node_down_to_its_last_row() {
         places.collect::<Vec<_>>()
     };
     wait(&mut app, 40);
-    let part = app.folded(&db(id, "a")) * 4.0 * ROW;
+    let part = (app.folded(&db(id, "a")) * 4.0 * ROW).round();
     let halfway = lines(&app);
     assert_eq!(halfway.len(), 2);
     assert!(near(halfway[0].2, 2.0 * ROW + part));
@@ -386,4 +388,58 @@ fn the_rows_in_view_are_those_with_a_part_in_it() {
         tree.rows.len() - 1..tree.rows.len()
     );
     assert!(Tree::default().in_view(0.0, 100.0).is_empty());
+}
+
+/// The rows that stay in a view from `top` on, as nodes.
+fn pinned(app: &App, top: f32) -> Vec<(Node, f32)> {
+    let tree = app.tree(200.0);
+    let node = |(row, at): (usize, f32)| match &tree.rows[row].kind {
+        RowKind::Node(node) => (node.clone(), at),
+        other => panic!("{other:?}"),
+    };
+    tree.pinned(top).into_iter().map(node).collect()
+}
+
+#[test]
+fn a_connection_and_a_database_stay_at_the_top() {
+    let (mut app, id) = shop();
+    let other = add(&mut app);
+    tables(&mut app, id, "b", 3);
+    app.toggle(db(id, "a"));
+    app.toggle(db(id, "b"));
+    wait(&mut app, 200);
+    // Shop, a with 4 tables, b with 3 tables, and the other connection.
+    let (shop, a, b) = (Node::Conn(id), db(id, "a"), db(id, "b"));
+    let row = |rows: f32| rows * ROW;
+    let both = |db: &Node, at| vec![(shop.clone(), 0.0), (db.clone(), at)];
+    for (top, stay) in [
+        // At its own place a row does not have to stay.
+        (0.0, vec![]),
+        (1.0, both(&a, 24.0)),
+        (row(3.0), both(&a, 24.0)),
+        // The last table of a is right below it.
+        (row(4.0), both(&a, 24.0)),
+        // The next database pushes it out, behind the connection.
+        (row(4.0) + 1.0, both(&a, 23.0)),
+        (row(5.0) - 1.0, both(&a, 1.0)),
+        (row(5.0), vec![(shop.clone(), 0.0)]),
+        (row(5.0) + 1.0, both(&b, 24.0)),
+        // The next connection pushes out both.
+        (row(9.0) - 1.0, both(&b, 1.0)),
+        (row(9.0), vec![(shop.clone(), 0.0)]),
+        (row(9.0) + 10.0, vec![(shop.clone(), -10.0)]),
+        (row(10.0), vec![]),
+        (row(10.0) + 10.0, vec![]),
+    ] {
+        assert_eq!(pinned(&app, top), stay, "{top}");
+    }
+    assert!(!app.is_open(&Node::Conn(other)));
+    // A closed database does not stay, also not while its list is not all gone.
+    app.toggle(a.clone());
+    wait(&mut app, 20);
+    let shown = (app.folded(&a) * row(4.0)).round();
+    assert_eq!(pinned(&app, 1.0), both(&a, 24.0));
+    assert_eq!(pinned(&app, row(1.0) + shown), vec![(shop.clone(), 0.0)]);
+    wait(&mut app, 200);
+    assert_eq!(pinned(&app, 1.0), vec![(shop, 0.0)]);
 }

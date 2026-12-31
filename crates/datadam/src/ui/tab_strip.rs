@@ -2,32 +2,24 @@
 //! each end that hides more of them. A thin scrollbar above them is there while
 //! the mouse is over the tabs or they scroll.
 
-use std::time::{Duration, Instant};
-
-use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, Scrollable};
-use iced::advanced::widget::{Id, Operation, Tree, tree};
+use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget};
 use iced::advanced::{layout, mouse, overlay, renderer};
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{row, scrollable};
-use iced::{Animation, Border, Color, Element, Event, Fill, Length, Rectangle, Size, Vector};
-use iced::{Radians, gradient, window};
+use iced::{Color, Element, Event, Fill, Length, Rectangle, Size, Vector};
+use iced::{Radians, gradient};
 
-use crate::ui::style;
+use crate::ui::thin_scroll::{Axis, Bar, Scroll, scroll};
 use crate::worker::TabId;
 
 /// The room above the tabs, all of which takes the mouse for the scrollbar.
 const STRIP: f32 = 7.0;
 const BAR: f32 = 2.0;
-const LEAST_THUMB: f32 = 24.0;
 const FADE: f32 = 24.0;
 const GAP: f32 = 4.0;
 /// How far a line of the mouse wheel scrolls, as in iced.
 const LINE: f32 = 60.0;
-/// How long the scrollbar takes to come and go.
-const COMES: Duration = Duration::from_millis(200);
-/// How long it stays after the tabs scrolled without the mouse over them.
-const STAYS: Duration = Duration::from_millis(1000);
 
 /// The active tab, which is kept in view.
 #[derive(Clone, Copy)]
@@ -61,39 +53,7 @@ struct TabStrip<'a, Message> {
     animate: bool,
 }
 
-/// How far the tabs are scrolled, and how wide the view and all tabs are.
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Scroll {
-    offset: f32,
-    view: f32,
-    content: f32,
-}
-
 impl Scroll {
-    /// How far the tabs can scroll: 0 when they fit.
-    fn most(self) -> f32 {
-        (self.content - self.view).max(0.0)
-    }
-
-    /// Where the thumb starts and how long it is, when the tabs do not fit.
-    fn thumb(self) -> Option<(f32, f32)> {
-        (self.most() > 0.0).then(|| {
-            let length = (self.view * self.view / self.content)
-                .max(LEAST_THUMB)
-                .min(self.view);
-            (self.offset / self.most() * (self.view - length), length)
-        })
-    }
-
-    /// The offset for which the thumb starts at `start`.
-    fn with_thumb_at(self, start: f32) -> f32 {
-        let room = self.thumb().map_or(0.0, |(_, length)| self.view - length);
-        if room <= 0.0 {
-            return 0.0;
-        }
-        (start / room).clamp(0.0, 1.0) * self.most()
-    }
-
     /// The offset that shows the tab from `start` to `end`, clear of the fades.
     fn showing(self, start: f32, end: f32) -> f32 {
         let (first, last) = (end + FADE - self.view, start - FADE);
@@ -108,18 +68,7 @@ impl Scroll {
 }
 
 struct State {
-    scroll: Scroll,
-    /// Where on the thumb the mouse holds it.
-    grabbed: Option<f32>,
-    over: bool,
-    over_bar: bool,
-    /// The tabs scrolled since the last frame.
-    scrolled: bool,
-    /// Until when the scrollbar stays because they scrolled.
-    stays: Option<Instant>,
-    bar: Animation<bool>,
-    /// The time of the last frame.
-    now: Instant,
+    bar: Bar,
     /// The active tab as it was scrolled into view.
     shown: Option<Shown>,
     /// Where it started then, or later when other tabs closed.
@@ -138,75 +87,10 @@ struct Shown {
 impl State {
     fn new() -> Self {
         Self {
-            scroll: Scroll::default(),
-            grabbed: None,
-            over: false,
-            over_bar: false,
-            scrolled: false,
-            stays: None,
-            bar: Animation::new(false).duration(COMES),
-            now: Instant::now(),
+            bar: Bar::new(),
             shown: None,
             start: 0.0,
         }
-    }
-
-    /// Lets the scrollbar come or go, at the start of a frame.
-    fn frame<Message>(&mut self, now: Instant, animate: bool, shell: &mut Shell<'_, Message>) {
-        self.now = now;
-        if std::mem::take(&mut self.scrolled) {
-            self.stays = Some(now + STAYS);
-        }
-        self.stays = self.stays.filter(|until| now < *until);
-        let wanted = self.over || self.grabbed.is_some() || self.stays.is_some();
-        if self.bar.value() != wanted {
-            self.bar.go_mut(wanted, now);
-        }
-        if animate && self.bar.is_animating(now) {
-            shell.request_redraw();
-        } else if let Some(until) = self.stays {
-            shell.request_redraw_at(until);
-        }
-    }
-
-    /// How much of the scrollbar's colour there is, from 0 to 1.
-    fn bar(&self, animate: bool) -> f32 {
-        if animate {
-            self.bar.interpolate(0.0, 1.0, self.now)
-        } else {
-            f32::from(u8::from(self.bar.value()))
-        }
-    }
-}
-
-/// Scrolls the tabs when `to` is set, and reads how far they are scrolled.
-struct Sync {
-    to: Option<f32>,
-    scroll: Scroll,
-}
-
-impl Operation for Sync {
-    fn traverse(&mut self, _operate: &mut dyn FnMut(&mut dyn Operation)) {}
-
-    fn scrollable(
-        &mut self,
-        _id: Option<&Id>,
-        bounds: Rectangle,
-        content_bounds: Rectangle,
-        translation: Vector,
-        state: &mut dyn Scrollable,
-    ) {
-        if let Some(x) = self.to {
-            state.scroll_to(AbsoluteOffset {
-                x: Some(x),
-                y: None,
-            });
-        }
-        self.scroll = Scroll {
-            offset: self.to.unwrap_or(translation.x),
-            view: bounds.width,
-            content: content_bounds.width,
-        };
     }
 }
 
@@ -219,15 +103,17 @@ impl<Message> TabStrip<'_, Message> {
         renderer: &iced::Renderer,
         to: Option<f32>,
     ) {
-        let mut sync = Sync {
+        let content = &mut tree.children[0];
+        let now = scroll(
+            &mut self.content,
+            content,
+            layout,
+            renderer,
+            Axis::Horizontal,
             to,
-            scroll: Scroll::default(),
-        };
-        let content = self.content.as_widget_mut();
-        content.operate(&mut tree.children[0], layout, renderer, &mut sync);
+        );
         let state = tree.state.downcast_mut::<State>();
-        state.scrolled |= state.scroll.offset != sync.scroll.offset;
-        state.scroll = sync.scroll;
+        state.bar.scrolled_to(now);
     }
 
     /// `before` is how far the tabs were scrolled at the last layout.
@@ -244,7 +130,7 @@ impl<Message> TabStrip<'_, Message> {
             Some((active, tab))
         });
         let state = tree.state.downcast_mut::<State>();
-        let scroll = state.scroll;
+        let scroll = state.bar.scroll;
         let shown = tab.map(|(active, tab)| Shown {
             id: active.id,
             number: active.shown,
@@ -309,7 +195,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for TabStrip<'_, Mess
             .content
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, &limits);
-        let before = tree.state.downcast_ref::<State>().scroll;
+        let before = tree.state.downcast_ref::<State>().bar.scroll;
         self.sync(tree, Layout::new(&node), renderer, None);
         self.show_active(tree, Layout::new(&node), renderer, before);
         let size = node.size();
@@ -346,45 +232,12 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for TabStrip<'_, Mess
     ) {
         let content = layout.children().next().unwrap();
         let bounds = layout.bounds();
-        let state = tree.state.downcast_mut::<State>();
-        let scroll = state.scroll;
-        let thumb = scroll.thumb();
-
-        let over_bar = thumb.is_some() && cursor.is_over(strip(bounds));
-        let over = thumb.is_some() && cursor.is_over(bounds);
-        if (state.over, state.over_bar) != (over, over_bar) {
-            (state.over, state.over_bar) = (over, over_bar);
-            shell.request_redraw();
-        }
-        if thumb.is_none() {
-            state.grabbed = None;
-        }
-
+        let bar = &mut tree.state.downcast_mut::<State>().bar;
+        let scroll = bar.scroll;
+        let over = cursor.is_over(bounds);
+        bar.mouse(over, cursor.is_over(strip(bounds)), shell);
         let to = match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over_bar => {
-                cursor.position().zip(thumb).map(|(at, (start, length))| {
-                    let on_thumb = at.x - bounds.x - start;
-                    // Next to the thumb, its middle comes to the mouse.
-                    let held = if (0.0..=length).contains(&on_thumb) {
-                        on_thumb
-                    } else {
-                        length / 2.0
-                    };
-                    state.grabbed = Some(held);
-                    scroll.with_thumb_at(at.x - bounds.x - held)
-                })
-            }
-            Event::Mouse(mouse::Event::CursorMoved { position }) => state
-                .grabbed
-                .map(|held| scroll.with_thumb_at(position.x - bounds.x - held)),
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if state.grabbed.take().is_some() =>
-            {
-                Some(scroll.offset)
-            }
-            Event::Mouse(mouse::Event::WheelScrolled { delta })
-                if thumb.is_some() && cursor.is_over(bounds) =>
-            {
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if scroll.most() > 0.0 && over => {
                 let (x, y) = match *delta {
                     mouse::ScrollDelta::Lines { x, y } => (x * LINE, y * LINE),
                     mouse::ScrollDelta::Pixels { x, y } => (x, y),
@@ -393,7 +246,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for TabStrip<'_, Mess
                 let by = if x.abs() >= y.abs() { x } else { y };
                 Some((scroll.offset - by).clamp(0.0, scroll.most()))
             }
-            _ => None,
+            _ => bar.drag(event, cursor, |at| at.x - bounds.x),
         };
         if let Some(to) = to {
             self.sync(tree, content, renderer, Some(to));
@@ -415,11 +268,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for TabStrip<'_, Mess
         // A finger scrolls them too.
         self.sync(tree, content, renderer, None);
         let state = tree.state.downcast_mut::<State>();
-        if let Event::Window(window::Event::RedrawRequested(now)) = event {
-            state.frame(*now, self.animate, shell);
-        } else if state.scrolled {
-            shell.request_redraw();
-        }
+        state.bar.after(event, self.animate, shell);
     }
 
     fn mouse_interaction(
@@ -430,7 +279,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for TabStrip<'_, Mess
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        if tree.state.downcast_ref::<State>().grabbed.is_some() {
+        if tree.state.downcast_ref::<State>().bar.is_grabbed() {
             return mouse::Interaction::Idle;
         }
         self.content.as_widget().mouse_interaction(
@@ -462,8 +311,8 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for TabStrip<'_, Mess
             cursor,
             viewport,
         );
-        let state = tree.state.downcast_ref::<State>();
-        let scroll = state.scroll;
+        let bar = &tree.state.downcast_ref::<State>().bar;
+        let scroll = bar.scroll;
         let Some((start, length)) = scroll.thumb() else {
             return;
         };
@@ -501,24 +350,13 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for TabStrip<'_, Mess
                     fade,
                 );
             }
-            let shown = state.bar(self.animate);
-            if shown == 0.0 {
-                return;
-            }
-            let lit = state.over_bar || state.grabbed.is_some();
-            renderer.fill_quad(
-                renderer::Quad {
-                    bounds: Rectangle {
-                        x: bounds.x + start,
-                        y: bounds.y,
-                        width: length,
-                        height: BAR,
-                    },
-                    border: Border::default().rounded(BAR / 2.0),
-                    ..renderer::Quad::default()
-                },
-                style::tab_scrollbar(theme, lit).scale_alpha(shown),
-            );
+            let thumb = Rectangle {
+                x: bounds.x + start,
+                y: bounds.y,
+                width: length,
+                height: BAR,
+            };
+            bar.draw(renderer, theme, thumb, self.animate);
         });
     }
 

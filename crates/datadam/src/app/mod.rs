@@ -190,6 +190,7 @@ pub struct App {
     /// Where the app last scrolled the navigator to. A tree that still folds open
     /// can be too short for it.
     nav_asked: Arc<Mutex<f32>>,
+    nav_closing: Vec<navigator::Closing>,
     pub menu: Option<OpenMenu>,
     pub theme: ThemeChoice,
     /// Whether a result is in the monospaced font.
@@ -316,6 +317,7 @@ impl App {
             selected: None,
             nav_view: NavView::default(),
             nav_asked: Arc::default(),
+            nav_closing: Vec::new(),
             menu: None,
             theme: settings.view.theme,
             mono_grid: settings.view.mono_grid,
@@ -404,9 +406,9 @@ impl App {
         let in_view = self.active_tab;
         self.motion.now = match message {
             Message::Frame(at) => at,
-            // Comes while a frame is made. With another time a list that folds
+            // These come while a frame is made. With another time a list that folds
             // would have another height, which would be told again.
-            Message::NavigatorScrolled(_) => self.motion.now,
+            Message::NavigatorScrolled(_) | Message::NavigatorSettled => self.motion.now,
             _ => Instant::now(),
         };
 
@@ -524,7 +526,8 @@ impl App {
             Message::Toggle(node) => self.on_toggle(node),
             Message::Select(node) => self.on_select(node),
             Message::NavigatorScrolled(viewport) => self.navigator_scrolled(viewport),
-            Message::NavigatorRevealed => Task::none(),
+            Message::NavigatorRevealed => self.navigator_revealed(),
+            Message::NavigatorSettled => self.navigator_settled(),
             Message::Editor(tab, action) => self.editor_action(tab, action),
             Message::UndoEdit { tab, redo } => self.undo_edit(tab, redo),
             Message::Completion(at, msg) => self.completion_message(at, msg),

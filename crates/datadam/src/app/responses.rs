@@ -203,6 +203,7 @@ impl App {
         let name = self.conn_name(id);
         self.log(format!("Disconnected from {name}"));
         self.toast(ToastKind::Info, "Disconnected", name);
+        self.nav_closes(&Node::Conn(id));
         let state = self.conns.entry(id).or_default();
         *state = ConnState {
             round: state.round + 1,

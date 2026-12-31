@@ -1,5 +1,6 @@
 //! The navigator tree on the left.
 
+use super::tree::place_at_top;
 use super::*;
 use crate::ui::navigator::Reveal;
 
@@ -12,9 +13,13 @@ pub(super) fn parent_of(node: &Node) -> Option<Node> {
     }
 }
 
-/// How much of the top of the view is covered when this row is there.
-fn covered_above(_row: &TreeRow) -> f32 {
-    0.0
+/// A node of which the list closes, until the view is settled.
+#[derive(Debug)]
+pub(super) struct Closing {
+    pub node: Node,
+    /// Its row was one of those that stay at the top, and goes to its own place
+    /// without moving.
+    stayed: bool,
 }
 
 impl App {
@@ -77,6 +82,47 @@ impl App {
         Task::none()
     }
 
+    /// Has to come before the list of a node goes.
+    pub(super) fn nav_closes(&mut self, node: &Node) {
+        let tree = self.tree(self.nav_width());
+        let pinned = tree.pinned(self.nav_view.top);
+        let kind = RowKind::Node(node.clone());
+        let stayed = pinned.iter().any(|(row, _)| tree.rows[*row].kind == kind);
+        self.nav_closing.retain(|c| c.node != *node);
+        self.nav_closing.push(Closing {
+            node: node.clone(),
+            stayed,
+        });
+    }
+
+    /// While lists close: how far the view may be scrolled at most, and whether
+    /// they are closed now. The rows below a row that stays come up to it, and
+    /// then the view goes back with them.
+    pub fn nav_settles(&self, tree: &Tree) -> Option<(f32, bool)> {
+        let last = self.nav_closing.iter().all(|c| self.folded(&c.node) == 0.0);
+        let limit = |closing: &Closing| {
+            let kind = RowKind::Node(closing.node.clone());
+            let row = tree.rows.iter().position(|r| r.kind == kind)?;
+            Some(tree.list_end(row) - ROW - place_at_top(&tree.rows[row]))
+        };
+        let stayed = self.nav_closing.iter().filter(|c| c.stayed);
+        let at_most = stayed.filter_map(limit).fold(f32::INFINITY, f32::min);
+        (!self.nav_closing.is_empty()).then_some((at_most, last))
+    }
+
+    pub(super) fn navigator_settled(&mut self) -> Task<Message> {
+        let mut closing = std::mem::take(&mut self.nav_closing);
+        closing.retain(|c| self.folded(&c.node) > 0.0);
+        self.nav_closing = closing;
+        Task::none()
+    }
+
+    /// The view is where the selected row is, whatever closes.
+    pub(super) fn navigator_revealed(&mut self) -> Task<Message> {
+        self.nav_closing.clear();
+        Task::none()
+    }
+
     /// Scrolls the navigator so all of the selected row is in view, when the
     /// lists that fold now are done.
     pub fn reveal_selected(&self) -> Task<Message> {
@@ -108,7 +154,7 @@ impl App {
             return Task::none();
         };
         ui::navigator::reveal(Reveal {
-            covered: covered_above(&tree.rows[row]),
+            covered: place_at_top(&tree.rows[row]),
             tree,
             row,
             seen_at,

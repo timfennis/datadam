@@ -135,6 +135,8 @@ pub enum Message {
     /// The app scrolled the navigator, so there has to be a new frame. It does
     /// not say where to: this can come after the user scrolled on.
     NavigatorRevealed,
+    /// The view of the navigator is where it stays after a list closed.
+    NavigatorSettled,
     Editor(TabId, text_editor::Action),
     /// Undo (or redo) the last edit in a tab's SQL editor.
     UndoEdit {

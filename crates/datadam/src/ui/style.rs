@@ -201,8 +201,8 @@ pub fn tab_close(active: bool, lit: bool) -> impl Fn(&Theme, button::Status) -> 
     }
 }
 
-/// The thin scrollbar above the tabs; `lit` while the mouse is on it.
-pub fn tab_scrollbar(theme: &Theme, lit: bool) -> Color {
+/// A thin scrollbar, of the tabs or the navigator; `lit` while the mouse is on it.
+pub fn thin_scrollbar(theme: &Theme, lit: bool) -> Color {
     let palette = theme.palette();
     super::anim::mix(
         palette.background,
