@@ -64,9 +64,10 @@ impl App {
         }
     }
 
-    /// Whether a database is loaded and has no match.
+    /// Whether a database is loaded and has no match, and was not opened by hand.
     pub(super) fn is_filtered_out(&self, id: ConnId, database: &str) -> bool {
         self.kept_tables(id, database).is_some_and(<[_]>::is_empty)
+            && !self.filter_opened.contains(&Node::Db(id, database.into()))
     }
 
     pub(super) fn has_match_below(&self, node: &Node) -> bool {
@@ -88,8 +89,8 @@ impl App {
         self.is_filtering() && !connections.iter().any(has)
     }
 
-    /// What loads while there is a filter stays open after it, if it is open now:
-    /// that can be only because of a match.
+    /// What connects or loads while there is a filter stays open after it, if it is
+    /// open now: that can be only because of a match, or by hand.
     pub(super) fn keep_open(&mut self, node: &Node) {
         if self.is_filtering() {
             for node in [Some(node.clone()), parent_of(node)].into_iter().flatten() {
@@ -110,6 +111,7 @@ impl App {
         }
         self.nav_filter = text;
         self.filter_folded.clear();
+        self.filter_opened.clear();
         // The tree is there at once.
         self.folds.clear();
         self.filter_all();
@@ -185,8 +187,22 @@ impl App {
         if self.modal_open() || self.active_pane() != ActivePane::Navigator {
             return Task::none();
         }
-        self.pane = ActivePane::Navigator;
-        operation::focus(ui::navigator::filter_id())
+        let focus = || {
+            Task::done(Message::PaneClicked(ActivePane::Navigator))
+                .chain(operation::focus(ui::navigator::filter_id()))
+        };
+        match self.active_tab {
+            // Without rows the navigator counts as active, also when a field of the
+            // tab has the keyboard. Only the widgets know that.
+            Some(tab) if self.data_tab(tab).is_some() => iced::advanced::widget::operate(
+                ui::focus::which_focused(ui::tabs::data_fields(tab).into()),
+            )
+            .then(move |field| match field {
+                Some(_) => Task::none(),
+                None => focus(),
+            }),
+            _ => focus(),
+        }
     }
 
     /// Escape: iced already took the focus away from the field.

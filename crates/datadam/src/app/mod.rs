@@ -191,6 +191,9 @@ pub struct App {
     pub nav_filter: String,
     /// Folded by hand since the filter last changed.
     pub filter_folded: HashSet<Node>,
+    /// Opened by hand since then, also when folded again. These stay visible, so
+    /// a database that loads without a match does not go from under the user.
+    pub filter_opened: HashSet<Node>,
     pub selected: Option<Node>,
     pub nav_view: NavView,
     nav_place: Option<navigator::Place>,
@@ -321,6 +324,7 @@ impl App {
             expanded: HashSet::new(),
             nav_filter: String::new(),
             filter_folded: HashSet::new(),
+            filter_opened: HashSet::new(),
             selected: None,
             nav_view: NavView::default(),
             nav_place: None,

@@ -128,8 +128,28 @@ impl App {
     }
 
     pub(super) fn navigator_view(&mut self, view: NavView) -> Task<Message> {
+        // By a lower window, or by the line that no table matches.
+        let lower = view.size.height < self.nav_view.size.height;
+        let keep = lower && self.shows_selected();
         self.nav_view = view;
+        if keep {
+            self.reveal_selected();
+        }
         Task::none()
+    }
+
+    /// Whether all of the selected row is in view, where it is by itself: one that
+    /// only stays at the top does not count.
+    fn shows_selected(&self) -> bool {
+        let tree = self.tree(self.nav_width());
+        let selected = |r: &&TreeRow| r.node().is_some() && r.node() == self.selected.as_ref();
+        let Some(row) = tree.rows.iter().find(selected) else {
+            return false;
+        };
+        // Less than a pixel can be missing, as iced scrolls by whole ones.
+        let top = self.nav_top(&tree);
+        let bottom = top + self.nav_view.size.height;
+        row.top - place_at_top(row) > top - 1.0 && row.top + row.height < bottom + 1.0
     }
 
     pub(super) fn navigator_scrolled(&mut self, top: f32) -> Task<Message> {

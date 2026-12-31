@@ -31,6 +31,7 @@ impl App {
             let now = self.motion.now;
             let state = self.conns.entry(id).or_default();
             state.set_status(ConnStatus::Connecting, now);
+            self.keep_open(&Node::Conn(id));
             self.log(format!("Connecting to {}…", cfg.display_name()));
             self.send_connect(cfg, false, no_password);
         }
@@ -156,6 +157,7 @@ impl App {
         self.hold_view(&Node::Conn(id), Change::Replaced);
         let state = self.conns.entry(id).or_default();
         state.set_status(ConnStatus::Connecting, self.motion.now);
+        self.keep_open(&Node::Conn(id));
         self.log(format!("Connecting to {}…", cfg.display_name()));
         let from_keychain = cfg.password.is_empty();
         self.send_connect(cfg, from_keychain, false);

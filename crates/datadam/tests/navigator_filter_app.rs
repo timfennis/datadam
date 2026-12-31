@@ -13,7 +13,7 @@ use datadam_core::testing::{FakeConnector, FakeDatabase};
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Modifiers};
 use iced::widget::operation;
-use iced::{Event, window as iced_window};
+use iced::{Event, mouse, window as iced_window};
 use iced_test::futures::futures::executor::block_on;
 use iced_test::simulator::typewrite;
 use navigator::*;
@@ -378,11 +378,12 @@ fn what_was_loaded_meanwhile_stays_open() {
     ];
     assert_eq!(names(&app), after);
 
-    // Without a match it is hidden until then.
+    // Without a match, and then hidden by another text.
     let (mut app, id) = closed();
     filter(&mut app, "log");
     let _ = app.update(Message::Toggle(database(id, "old")));
     load_tables(&mut app, id, "old");
+    filter(&mut app, "lo");
     assert_eq!(names(&app), ["Shop", "audit", "log", "Customer_log"]);
     app.selected = None;
     filter(&mut app, "");
@@ -422,6 +423,250 @@ fn what_was_connected_meanwhile_stays_open() {
     assert_eq!(names(&app), ["Shop", "Other", "shop"]);
 }
 
+#[test]
+fn what_connects_when_the_text_changes_stays_open() {
+    let (mut app, _) = closed();
+    let other = add(&mut app, "Other", ConnectionMode::Normal);
+    filter(&mut app, "sales");
+    let _ = app.update(Message::Toggle(Node::Conn(other)));
+    app.selected = None;
+    filter(&mut app, "");
+    assert!(app.is_open(&Node::Conn(other)));
+
+    // The same after a question for its password.
+    let (mut app, _) = closed();
+    let other = add(&mut app, "Other", ConnectionMode::Normal);
+    let mut asks = app.config.get(other).unwrap().clone();
+    (asks.password, asks.save_password) = (String::new(), false);
+    app.config.upsert(asks);
+    filter(&mut app, "sales");
+    let _ = app.update(Message::Toggle(Node::Conn(other)));
+    assert!(app.password_prompt.is_some());
+    let _ = app.update(Message::PromptSubmit);
+    app.selected = None;
+    filter(&mut app, "");
+    assert!(app.is_open(&Node::Conn(other)));
+
+    // Opened when it already connects, or already loads its databases.
+    for connected_before in [false, true] {
+        let (mut app, _) = closed();
+        let other = add(&mut app, "Other", ConnectionMode::Normal);
+        let connected = Message::Worker(Response::Connected(other, Ok(info())));
+        app.conns.entry(other).or_default().status = ConnStatus::Connecting;
+        if connected_before {
+            let _ = app.update(connected.clone());
+        }
+        filter(&mut app, "sales");
+        let _ = app.update(Message::Toggle(Node::Conn(other)));
+        if !connected_before {
+            let _ = app.update(connected);
+        }
+        load_databases(&mut app, other, &["shop"]);
+        app.selected = None;
+        filter(&mut app, "");
+        assert!(app.is_open(&Node::Conn(other)), "{connected_before}");
+    }
+}
+
+/// Nothing connects or loads for it, so it is as before after that.
+#[test]
+fn a_connection_opened_by_hand_is_closed_again_after_the_filter() {
+    for (text, selected) in [("", true), ("", false), ("sale", true)] {
+        let (mut app, _) = closed();
+        let other = add(&mut app, "Other", ConnectionMode::Normal);
+        let _ = app.update(Message::Worker(Response::Connected(other, Ok(info()))));
+        load_databases(&mut app, other, &["shop"]);
+        filter(&mut app, "sales");
+        let _ = app.update(Message::Toggle(Node::Conn(other)));
+        assert_eq!(names(&app).last().unwrap(), "shop");
+        // Spaces are no change.
+        filter(&mut app, " sales");
+        assert!(app.is_open(&Node::Conn(other)));
+        if !selected {
+            app.selected = None;
+        }
+        filter(&mut app, text);
+        assert!(!app.is_open(&Node::Conn(other)), "{text}, {selected}");
+        assert_eq!(names(&app).last().unwrap(), "Other");
+    }
+}
+
+#[test]
+fn a_database_opened_by_hand_without_a_match_stays_until_the_text_changes() {
+    let (mut app, id) = closed();
+    let other = add(&mut app, "Other", ConnectionMode::Normal);
+    let old = database(id, "old");
+    filter(&mut app, "log");
+    let _ = app.update(Message::Toggle(old.clone()));
+    load_tables(&mut app, id, "old");
+    let all = ["Shop", "audit", "log", "Customer_log", "old", "Other"];
+    assert_eq!(names(&app), all);
+    assert!(app.is_open(&old));
+    let mut window = Window::new(app, SIZE);
+    assert!(window.shows("0 of 3"));
+
+    // The keys go on from there.
+    press(&mut window, Named::ArrowDown);
+    assert_eq!(window.app.selected, Some(Node::Conn(other)));
+    press(&mut window, Named::ArrowUp);
+    assert_eq!(window.app.selected, Some(old.clone()));
+    // Folded by hand it stays too, and it opens again.
+    for open in [false, true] {
+        press(&mut window, Named::Enter);
+        assert_eq!(window.app.is_open(&old), open);
+        assert_eq!(names(&window.app), all);
+    }
+    // So does a refresh.
+    let refresh = Action::LoadTables(id, "old".into());
+    let _ = window.app.update(Message::Do(refresh));
+    load_tables(&mut window.app, id, "old");
+    filter(&mut window.app, "log ");
+    assert_eq!(names(&window.app), all);
+    press(&mut window, Named::ArrowUp);
+    let above = table_node(id, "audit", "Customer_log");
+    assert_eq!(window.app.selected, Some(above));
+
+    let _ = window.app.update(Message::Select(old));
+    filter(&mut window.app, "lo");
+    let without = ["Shop", "audit", "log", "Customer_log", "Other"];
+    assert_eq!(names(&window.app), without);
+    // Also with the text it had.
+    filter(&mut window.app, "log");
+    assert_eq!(names(&window.app), without);
+}
+
+#[test]
+fn what_was_folded_or_opened_by_hand_is_forgotten_with_the_connection() {
+    let (mut app, id) = closed();
+    filter(&mut app, "sales");
+    let _ = app.update(Message::Toggle(database(id, "orders")));
+    let _ = app.update(Message::Toggle(database(id, "old")));
+    load_these(&mut app, id, "old", &[("log", TableKind::Table)]);
+    assert_eq!(names(&app), ["Shop", "old", "orders"]);
+    let _ = app.update(Message::Do(Action::Disconnect(id)));
+    assert_eq!(names(&app), ["Shop"]);
+
+    let _ = app.update(Message::Worker(Response::Connected(id, Ok(info()))));
+    load_databases(&mut app, id, &["old", "orders"]);
+    load_these(&mut app, id, "old", &[("log", TableKind::Table)]);
+    load_tables(&mut app, id, "orders");
+    assert_eq!(names(&app), ["Shop", "orders", "sales"]);
+}
+
+/// "Shop" with 30 databases, and the last one in view selected with the keys.
+/// Only "db_02" is loaded, with a table "match".
+fn selected_at_the_bottom(text: &str) -> (Window, ConnId, String) {
+    let (mut app, id) = connected("Shop", ConnectionMode::Normal);
+    let _ = app.update(Message::Toggle(Node::Conn(id)));
+    let databases: Vec<_> = (0..30).map(|i| format!("db_{i:02}")).collect();
+    let databases: Vec<_> = databases.iter().map(String::as_str).collect();
+    load_databases(&mut app, id, &databases);
+    load_these(&mut app, id, "db_02", &[("match", TableKind::Table)]);
+    filter(&mut app, text);
+    let mut window = Window::new(app, SMALLEST);
+    settle(&mut window);
+    for _ in 0..20 {
+        press(&mut window, Named::ArrowDown);
+    }
+    let Some(Node::Db(_, name)) = window.app.selected.clone() else {
+        panic!("{:?}", window.app.selected);
+    };
+    let area = tree_area(&window);
+    let row = window.visible(&name).expect("the row");
+    assert!(area.y + area.height - row.center_y() < 14.0, "{row:?}");
+    (window, id, name)
+}
+
+fn check_calm(window: &mut Window) {
+    let told = window.sent.len();
+    window.redraw();
+    assert_eq!(window.sent.len(), told, "{:?}", window.sent.last());
+}
+
+/// The line that says so takes room from the tree.
+#[test]
+fn the_selected_row_stays_in_view_when_nothing_is_found() {
+    for animate in [false, true] {
+        let (mut window, _, name) = selected_at_the_bottom("");
+        window.app.motion.enabled = animate;
+        filter(&mut window.app, "zzz");
+        settle(&mut window);
+        assert!(window.shows(NOTHING));
+        assert!(row_in_view(&mut window, &name), "{animate}");
+        check_calm(&mut window);
+    }
+}
+
+#[test]
+fn the_selected_row_stays_in_view_when_the_last_match_goes() {
+    for animate in [false, true] {
+        let (mut window, id, name) = selected_at_the_bottom("match");
+        window.app.motion.enabled = animate;
+        assert!(!window.shows(NOTHING));
+        // While it loads there is no match either.
+        let refresh = Action::LoadTables(id, "db_02".into());
+        let _ = window.app.update(Message::Do(refresh));
+        settle(&mut window);
+        assert!(window.shows(NOTHING));
+        assert!(row_in_view(&mut window, &name), "{animate}: loading");
+
+        // The list comes without a frame in between.
+        let (mut window, id, name) = selected_at_the_bottom("match");
+        window.app.motion.enabled = animate;
+        load_tables(&mut window.app, id, "db_02");
+        settle(&mut window);
+        assert!(window.shows(NOTHING));
+        assert!(row_in_view(&mut window, &name), "{animate}: arrived");
+        check_calm(&mut window);
+    }
+}
+
+#[test]
+fn the_selected_row_stays_in_view_in_a_lower_window() {
+    let (mut window, _, name) = selected_at_the_bottom("");
+    for step in 0..12 {
+        window.size.height -= 7.3;
+        settle(&mut window);
+        assert!(row_in_view(&mut window, &name), "{step}");
+        check_calm(&mut window);
+    }
+    // Not when the user scrolled away from it, also not to a part of it.
+    for by in [-1000.0, -10.0] {
+        let (mut window, _, _) = selected_at_the_bottom("");
+        wheel(&mut window, by);
+        settle(&mut window);
+        let top = window.app.nav_view.top;
+        window.size.height -= 30.0;
+        settle(&mut window);
+        assert_eq!(window.app.nav_view.top, top, "{by}");
+        // Nor does it come back later.
+        filter(&mut window.app, " ");
+        window.size.height -= 30.0;
+        settle(&mut window);
+        assert_eq!(window.app.nav_view.top, top, "{by}");
+    }
+    // Nor does one that only stays at the top bring back its own place.
+    let (mut window, id) = large(true);
+    let _ = window.app.update(Message::Select(Node::Conn(id)));
+    wheel(&mut window, 3000.0);
+    settle(&mut window);
+    let top = window.app.nav_view.top;
+    assert!(top > 2000.0);
+    window.size.height -= 30.0;
+    settle(&mut window);
+    assert_eq!(window.app.nav_view.top, top);
+    // Scrolling while it gets lower goes where the user wants.
+    let (mut window, _, name) = selected_at_the_bottom("");
+    window.move_to(iced::Point::new(100.0, 300.0));
+    let top = window.app.nav_view.top;
+    window.size.height -= 30.0;
+    let delta = mouse::ScrollDelta::Pixels { x: 0.0, y: 50.0 };
+    window.send(vec![Event::Mouse(mouse::Event::WheelScrolled { delta })]);
+    settle(&mut window);
+    assert_eq!(window.app.nav_view.top, top - 50.0);
+    assert!(!row_in_view(&mut window, &name));
+}
+
 /// Everything the app sends goes through its tasks: this does them.
 #[tokio::test]
 async fn it_asks_the_server_for_nothing() {
@@ -441,6 +686,9 @@ async fn it_asks_the_server_for_nothing() {
     load_tables(&mut window.app, id, "orders");
     window.update(Message::Toggle(Node::Conn(id))).await;
     assert_eq!(connector.connects.lock().unwrap().len(), 1);
+    // The fake counts: it was asked for its databases.
+    let listed = server.listed.lock().unwrap().clone();
+    assert_eq!(listed, ["databases"]);
 
     for text in ["c", "cust", "nowhere", "", "sales", ""] {
         let logged = window.app.log.len();
@@ -451,6 +699,7 @@ async fn it_asks_the_server_for_nothing() {
         assert!(!state.is_busy(), "{text}");
         assert!(!state.tables.contains_key("audit") && !state.tables.contains_key("old"));
         assert!(!window.app.conns.contains_key(&closed), "{text}");
+        assert_eq!(*server.listed.lock().unwrap(), listed, "{text}");
     }
     assert_eq!(connector.connects.lock().unwrap().len(), 1);
     assert!(server.executed.lock().unwrap().is_empty());
@@ -500,6 +749,32 @@ fn ctrl_f_goes_to_the_field_only_from_the_navigator() {
     block_on(window.update(Message::FocusNavigatorFilter));
     assert!(!has_focus(&mut window));
     window.app.dialog = None;
+    block_on(window.update(Message::FocusNavigatorFilter));
+    assert!(has_focus(&mut window));
+}
+
+/// Those get the keys, although the navigator counts as active without rows.
+#[test]
+fn ctrl_f_in_a_field_of_a_tab_stays_there() {
+    let (mut app, id) = opened();
+    let _ = app.update(Message::Do(Action::OpenData {
+        conn: id,
+        database: "orders".into(),
+        table: "address".into(),
+    }));
+    let tab = app.active_tab.expect("the tab");
+    let mut window = Window::new(app, SIZE);
+    for (i, field) in datadam::ui::tabs::data_fields(tab).into_iter().enumerate() {
+        block_on(window.finish(operation::focus(field)));
+        assert_eq!(window.app.active_pane(), ActivePane::Navigator);
+        block_on(window.update(Message::FocusNavigatorFilter));
+        // The focus is still somewhere, and not in the filter.
+        assert!(window.focus_in_view.is_some(), "{i}");
+        assert!(!has_focus(&mut window), "{i}");
+    }
+    // Without the focus on one of them it goes to the filter.
+    let unfocus = iced::advanced::widget::operation::focusable::unfocus();
+    block_on(window.finish(iced::advanced::widget::operate(unfocus)));
     block_on(window.update(Message::FocusNavigatorFilter));
     assert!(has_focus(&mut window));
 }

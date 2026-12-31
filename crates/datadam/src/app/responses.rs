@@ -215,6 +215,7 @@ impl App {
         };
         self.expanded.retain(other);
         self.filter_folded.retain(other);
+        self.filter_opened.retain(other);
         self.folds.retain(|n, _| other(n));
     }
 
@@ -391,6 +392,7 @@ impl App {
                 match result {
                     Ok(names) => self.list_arrives(Node::Conn(id), |app| {
                         app.conns.entry(id).or_default().databases = Load::Ready(names);
+                        app.keep_open(&Node::Conn(id));
                     }),
                     Err(e) => {
                         self.hold_view(&Node::Conn(id), Change::Arrives);

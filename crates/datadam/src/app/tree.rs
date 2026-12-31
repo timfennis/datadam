@@ -315,7 +315,9 @@ impl App {
     /// match below them, until they are folded by hand.
     pub fn is_open(&self, node: &Node) -> bool {
         !self.filter_folded.contains(node)
-            && (self.expanded.contains(node) || self.has_match_below(node))
+            && (self.expanded.contains(node)
+                || self.filter_opened.contains(node)
+                || self.has_match_below(node))
     }
 
     /// How far a node is open now: 0 when it is closed, 1 when it is open.
@@ -343,15 +345,20 @@ impl App {
         }
         let (from, arrow) = (self.folded(node), self.arrow_turned(node));
         self.hold_view(node, Change::Folds);
-        if !open && self.is_filtering() {
-            // What was open comes back with another text.
-            self.filter_folded.insert(node.clone());
-        } else if !open {
-            self.expanded.remove(node);
-        } else {
-            self.filter_folded.remove(node);
-            if !self.is_open(node) {
+        // With a filter it is only until the text changes.
+        match (self.is_filtering(), open) {
+            (true, true) => {
+                self.filter_folded.remove(node);
+                self.filter_opened.insert(node.clone());
+            }
+            (true, false) => {
+                self.filter_folded.insert(node.clone());
+            }
+            (false, true) => {
                 self.expanded.insert(node.clone());
+            }
+            (false, false) => {
+                self.expanded.remove(node);
             }
         }
         self.fold(node.clone(), from, arrow);
