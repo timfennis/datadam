@@ -130,6 +130,8 @@ impl App {
     /// where it is: the node, or the selected row when a list arrives above it, or
     /// else the first row in view. After a key, that goes on to decide.
     pub(super) fn hold_view(&mut self, node: &Node, change: Change) {
+        // A frame before the change can still say that the view is where it stays.
+        self.nav_places += 1;
         if self.nav_view.size.height <= 0.0 || matches!(self.nav_place, Some(Place::Selected)) {
             return;
         }

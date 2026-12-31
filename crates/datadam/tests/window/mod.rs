@@ -40,6 +40,9 @@ pub struct Window {
     pub now: Instant,
     /// When the widgets want the next frame, after the last event.
     pub next_frame: window::RedrawRequest,
+    /// Messages, such as an answer of the worker, that the app hears just before
+    /// those of the next event. That event still sees the window without them.
+    pub queued: Vec<Message>,
 }
 
 impl Window {
@@ -55,6 +58,7 @@ impl Window {
             focus_in_view: None,
             now: Instant::now(),
             next_frame: window::RedrawRequest::Wait,
+            queued: Vec::new(),
         };
         // The app knows the size of its window from the first frame on.
         window.move_to(Point::ORIGIN);
@@ -69,7 +73,7 @@ impl Window {
                 std::mem::take(&mut self.cache),
                 &mut self.renderer,
             );
-            let mut messages = Vec::new();
+            let mut messages = std::mem::take(&mut self.queued);
             let (state, _) = ui.update(
                 &[event],
                 self.cursor,

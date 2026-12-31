@@ -188,7 +188,7 @@ pub struct App {
     pub selected: Option<Node>,
     pub nav_view: NavView,
     nav_place: Option<navigator::Place>,
-    /// How many there were.
+    /// Another number after each change of that or of a list.
     nav_places: u64,
     pub menu: Option<OpenMenu>,
     pub theme: ThemeChoice,

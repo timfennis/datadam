@@ -879,6 +879,54 @@ fn a_key_past_the_edge_is_in_view_when_a_list_arrives_above_at_once() {
     }
 }
 
+/// The frame says that the view is where it stays, and the app hears of the list
+/// just before that.
+#[test]
+fn a_list_that_arrives_with_the_frame_after_a_key_leaves_its_row_in_view() {
+    let error = || Err("no route to the server ".repeat(20));
+    for animate in [false, true] {
+        for tables in [Ok(many(200)), error()] {
+            let what = format!("{animate}, {}", tables.is_ok());
+            let (mut window, node) = loading_above(&["db_05"]);
+            window.app.motion.enabled = animate;
+            block_on(window.update(key(Named::ArrowDown)));
+            window.sent.clear();
+            window.queued = vec![tables_of(&sibling(&node, "db_05"), tables)];
+            window.redraw();
+            let settled = |m: &Message| matches!(m, Message::NavigatorSettled(_));
+            assert!(matches!(window.sent[0], Message::Worker(_)), "{what}");
+            assert!(window.sent.iter().any(settled), "{what}");
+            all_folds(&mut window);
+            assert_eq!(window.app.selected, Some(sibling(&node, "db_11")));
+            assert!(row_in_view(&mut window, "db_11"), "{what}");
+            // And then it is over: nothing is told anymore after a scroll.
+            wheel(&mut window, -10_000.0);
+            settle(&mut window);
+            window.sent.clear();
+            settle(&mut window);
+            assert!(window.sent.is_empty(), "{what}: {:?}", window.sent);
+            assert_eq!(window.app.nav_view.top, 0.0, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_tree_that_changes_in_every_frame_settles_after_the_last_change() {
+    let (mut window, node) = loading_above(&["db_05"]);
+    window.app.motion.enabled = false;
+    block_on(window.update(key(Named::ArrowDown)));
+    for count in [50, 10, 100, 1, 200] {
+        let tables = tables_of(&sibling(&node, "db_05"), Ok(many(count)));
+        window.queued = vec![tables];
+        window.redraw();
+    }
+    settle(&mut window);
+    assert!(row_in_view(&mut window, "db_11"));
+    window.sent.clear();
+    window.redraw();
+    assert!(window.sent.is_empty(), "{:?}", window.sent);
+}
+
 /// The last database folds open, with the last of its tables selected by keys.
 /// "db_05" is open and loading.
 fn keys_while_the_last_database_opens() -> (Window, Node, Node) {
