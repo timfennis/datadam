@@ -217,7 +217,8 @@ impl App {
         let Some(at) = at else {
             // Nothing (visible) selected: any key starts at the top.
             self.select(nodes[0].clone());
-            return self.reveal_selected();
+            self.reveal_selected();
+            return Task::none();
         };
         let node = nodes[at].clone();
         let parent = parent_of(&node);
@@ -251,7 +252,8 @@ impl App {
             },
             _ => {}
         }
-        self.reveal_selected()
+        self.reveal_selected();
+        Task::none()
     }
 
     /// An arrow in the grid: moves the selected cell (Shift: only the focus

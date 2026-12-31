@@ -382,7 +382,7 @@ fn move_focus(back: bool, mut operate: impl FnMut(&mut dyn Operation)) {
 
 /// Where a view (from `view_top`, `view_height` high) must start to show a
 /// row from `top` to `bottom`; `None` when it shows the row already.
-pub(super) fn scroll_to_show(
+pub(crate) fn scroll_to_show(
     top: f32,
     bottom: f32,
     view_top: f32,

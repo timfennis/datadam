@@ -12,9 +12,7 @@ use datadam_core::domain::{ConnectionMode, DriverKind};
 use datadam_core::domain::{ServerInfo, TableKind};
 use iced::keyboard::key::Named;
 use iced::{Color, Event, Point, Rectangle, Theme, mouse};
-use iced_test::futures::futures::StreamExt;
 use iced_test::futures::futures::executor::block_on;
-use iced_test::runtime::{Action as TaskAction, task};
 use iced_test::selector::Candidate;
 use navigator::*;
 use window::Window;
@@ -576,7 +574,7 @@ fn a_user_who_scrolls_away_during_a_fold_stays_there() {
     assert!(row_in_view(&mut window, "Shop"));
 }
 
-/// The message about a scroll by the app comes later than its scroll.
+/// Without a frame in between.
 #[test]
 fn a_user_who_scrolls_right_after_a_key_stays_there() {
     let (mut window, id) = many_tables(5000, SIZE);
@@ -588,23 +586,12 @@ fn a_user_who_scrolls_right_after_a_key_stays_there() {
         key: Named::ArrowDown,
         shift: false,
     };
-    let mut actions = task::into_stream(window.app.update(key)).expect("a scroll");
-    while let Some(action) = block_on(actions.next()) {
-        match action {
-            TaskAction::Widget(operation) => {
-                window.operate(operation);
-                wheel(&mut window, 60_000.0);
-                settle(&mut window);
-            }
-            TaskAction::Output(late) => {
-                let more = window.app.update(late);
-                block_on(window.finish(more));
-            }
-            _ => {}
-        }
-    }
+    let late = window.app.update(key);
+    wheel(&mut window, 60_000.0);
     settle(&mut window);
-    check_filled(&mut window, "after the late message");
+    block_on(window.finish(late));
+    settle(&mut window);
+    check_filled(&mut window, "after what the key asked for");
     let moved = 2001.0 * 24.0;
     let top = window.app.nav_view.top;
     assert!(top > moved + 50_000.0, "{top}");

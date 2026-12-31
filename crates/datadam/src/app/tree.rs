@@ -112,20 +112,6 @@ impl Tree {
         self.height = end;
     }
 
-    /// Gives errors the height that they have in this width. For a tree in which
-    /// nothing folds.
-    pub fn fit(&mut self, width: f32) {
-        self.height = 0.0;
-        for row in &mut self.rows {
-            if let RowKind::Error { all, shown } = &mut row.kind {
-                (*shown, row.height) = error_text(all, row.depth, width);
-                row.shown = row.height;
-            }
-            row.top = self.height;
-            self.height += row.shown;
-        }
-    }
-
     /// The rows with a part in a view from `top` on.
     pub fn in_view(&self, top: f32, height: f32) -> Range<usize> {
         let first = self.rows.partition_point(|r| r.top + r.shown <= top);

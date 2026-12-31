@@ -813,3 +813,209 @@ fn no_frames_are_asked_for_while_nothing_moves() {
     }
     assert_eq!(window.next_frame, RedrawRequest::Wait);
 }
+
+fn key(key: Named) -> Message {
+    Message::NavKey { key, shift: false }
+}
+
+/// Goes through what folds since then, without a frame before it.
+fn all_folds(window: &mut Window) {
+    let start = window.app.motion.now;
+    for ms in (0..400).step_by(20) {
+        let at = start + Duration::from_millis(ms);
+        let _ = window.app.update(Message::Frame(at));
+        settle(window);
+    }
+}
+
+#[test]
+fn a_database_opened_with_a_key_is_in_view_when_its_tables_come_at_once() {
+    for animate in [false, true] {
+        for late in [false, true] {
+            for tables in [Ok(many(200)), Err("gone".into())] {
+                let (mut window, node) = database_at_the_bottom();
+                window.app.motion.enabled = animate;
+                let Node::Db(id, name) = node.clone() else {
+                    unreachable!();
+                };
+                let state = window.app.conns.get_mut(&id).expect("the connection");
+                state.tables.insert(name, Load::Loading);
+                wheel(&mut window, 1000.0);
+                settle(&mut window);
+                assert!(!row_in_view(&mut window, "db_10"));
+                // No frame in between, and maybe nothing of the key was done.
+                let task = window.app.update(key(Named::ArrowRight));
+                let loaded = tables_of(&node, tables.clone());
+                if late {
+                    let loaded = window.app.update(loaded);
+                    block_on(window.finish(task));
+                    block_on(window.finish(loaded));
+                } else {
+                    block_on(window.finish(task));
+                    block_on(window.update(loaded));
+                }
+                all_folds(&mut window);
+                let what = format!("{animate}, {late}, {}", tables.is_ok());
+                assert!(row_in_view(&mut window, "db_10"), "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_past_the_edge_is_in_view_when_a_list_arrives_above_at_once() {
+    for animate in [false, true] {
+        let error = Err("no route to the server ".repeat(20));
+        for tables in [Ok(many(200)), error] {
+            let (mut window, node) = loading_above(&["db_05"]);
+            window.app.motion.enabled = animate;
+            block_on(window.update(key(Named::ArrowDown)));
+            let above = sibling(&node, "db_05");
+            block_on(window.update(tables_of(&above, tables)));
+            all_folds(&mut window);
+            assert_eq!(window.app.selected, Some(sibling(&node, "db_11")));
+            assert!(row_in_view(&mut window, "db_11"), "{animate}");
+        }
+    }
+}
+
+/// The last database folds open, with the last of its tables selected by keys.
+/// "db_05" is open and loading.
+fn keys_while_the_last_database_opens() -> (Window, Node, Node) {
+    let (mut window, node) = database_at_the_bottom();
+    let (above, last) = (sibling(&node, "db_05"), sibling(&node, "db_29"));
+    let Node::Db(id, name) = last.clone() else {
+        unreachable!();
+    };
+    load_many(&mut window.app, id, &name, 12);
+    let state = window.app.conns.get_mut(&id).expect("the connection");
+    state.tables.insert("db_05".into(), Load::Loading);
+    window.app.expanded.insert(above.clone());
+    let _ = window.app.update(Message::Select(last.clone()));
+    press(&mut window, Named::ArrowRight);
+    for _ in 0..12 {
+        press(&mut window, Named::ArrowDown);
+    }
+    hold(&mut window, &last);
+    after(&mut window, &last, 0);
+    settle(&mut window);
+    (window, above, last)
+}
+
+/// Goes on with a fold of `node` from `from` on, with what arrives then.
+fn arrives_during(window: &mut Window, node: &Node, above: &Node, from: u64) {
+    after(window, node, from);
+    settle(window);
+    let now = window.app.motion.now;
+    // Other names than those in the last database.
+    let tables = many(300).split_off(100);
+    block_on(window.update(tables_of(above, Ok(tables))));
+    window.app.folds.get_mut(above).expect("it folds").at = now;
+    for ms in (from..from + 300).step_by(5) {
+        after(window, node, ms);
+        settle(window);
+    }
+}
+
+#[test]
+fn a_list_that_arrives_during_a_fold_leaves_the_row_of_the_last_key_in_view() {
+    for ms in [15, 40, 80, 130] {
+        let (mut window, above, last) = keys_while_the_last_database_opens();
+        arrives_during(&mut window, &last, &above, ms);
+        let Some(Node::Table(_, _, name)) = window.app.selected.clone() else {
+            unreachable!();
+        };
+        assert_eq!(name, table(11));
+        assert!(row_in_view(&mut window, &name), "{ms}");
+    }
+}
+
+#[test]
+fn a_scroll_after_a_key_wins_when_a_list_arrives() {
+    // Before the next frame.
+    for animate in [false, true] {
+        let (mut window, node) = loading_above(&["db_05"]);
+        window.app.motion.enabled = animate;
+        block_on(window.update(key(Named::ArrowDown)));
+        wheel(&mut window, -10_000.0);
+        let above = sibling(&node, "db_05");
+        block_on(window.update(tables_of(&above, Ok(many(200)))));
+        all_folds(&mut window);
+        assert_eq!(window.app.nav_view.top, 0.0, "{animate}");
+        assert!(row_in_view(&mut window, "db_05"), "{animate}");
+    }
+    // During a fold, with the wheel and with the scrollbar.
+    for drag in [false, true] {
+        let (mut window, above, last) = keys_while_the_last_database_opens();
+        after(&mut window, &last, 30);
+        settle(&mut window);
+        assert!(window.app.nav_view.top > 0.0);
+        if drag {
+            let area = tree_area(&window);
+            let x = tree_end(&window) - 3.0;
+            window.move_to(Point::new(x, area.y + area.height - 10.0));
+            mouse_button(&mut window, mouse::Event::ButtonPressed);
+            window.move_to(Point::new(x, 0.0));
+        } else {
+            wheel(&mut window, -10_000.0);
+        }
+        arrives_during(&mut window, &last, &above, 40);
+        assert_eq!(window.app.nav_view.top, 0.0, "{drag}");
+        assert!(row_in_view(&mut window, "db_05"), "{drag}");
+    }
+}
+
+/// It goes when the wheel turns somewhere else, and that makes iced lay out
+/// everything again.
+#[test]
+fn a_scroll_after_a_key_wins_when_a_tooltip_goes() {
+    let (mut window, _, last) = keys_while_the_last_database_opens();
+    after(&mut window, &last, 60);
+    settle(&mut window);
+    let top = window.app.nav_view.top;
+    // The icon of the connection has one.
+    let shop = window.visible("Shop").expect("the connection");
+    window.move_to(Point::new(shop.x - 12.0, shop.center_y()));
+    // The mouse is somewhere else when the next event comes.
+    window.cursor = mouse::Cursor::Available(Point::new(100.0, 300.0));
+    let delta = mouse::ScrollDelta::Pixels { x: 0.0, y: 50.0 };
+    window.send(vec![Event::Mouse(mouse::Event::WheelScrolled { delta })]);
+    settle(&mut window);
+    assert_eq!(window.app.nav_view.top, top - 50.0);
+}
+
+/// A click on a row says nothing about where it has to be.
+#[test]
+fn a_click_after_a_key_ends_what_the_key_asked_for() {
+    let (mut window, _, last) = keys_while_the_last_database_opens();
+    after(&mut window, &last, 30);
+    settle(&mut window);
+    // Only a part of this row is in view, below the connection. What a click on
+    // it sends, without a frame at the time of the click: the fold is put off.
+    let area = tree_area(&window);
+    let row = middle(&mut window, "db_25") - 12.0;
+    assert!(row < area.y + 23.0 && row > area.y, "{row}");
+    let top = window.app.nav_view.top;
+    let _ = window.app.update(Message::Select(sibling(&last, "db_25")));
+    for ms in (30..300).step_by(10) {
+        after(&mut window, &last, ms);
+        settle(&mut window);
+        assert_eq!(window.app.nav_view.top, top, "{ms}");
+    }
+}
+
+/// iced scrolls by whole pixels, and the end can be between two.
+#[test]
+fn only_the_user_counts_as_one_who_scrolls() {
+    let by_user = |m: &Message| matches!(m, Message::NavigatorScrolled(_));
+    for part in [0.0, 0.3, 0.5, 0.7] {
+        let (mut window, node) = inside_a_database(true);
+        window.size.height += part;
+        settle(&mut window);
+        window.sent.clear();
+        click_and_fold(&mut window, "db_10", &node);
+        assert!(!window.sent.iter().any(by_user), "{part}");
+        wheel(&mut window, 50.0);
+        assert!(window.sent.iter().any(by_user), "{part}");
+    }
+}

@@ -14,15 +14,14 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Font, Size};
 
 use crate::app::{Action, App, ConnState, ConnStatus, Load, Menu, Message, Node};
-use crate::app::{ROW, RowKind, Tree, TreeRow};
+use crate::app::{ROW, RowKind, TreeRow};
 use crate::ui::anim::{self, Dot};
 use crate::ui::driver_icon::animal;
-use crate::ui::focus::scroll_to_show;
 use crate::ui::icon::{Icon, icon};
 use crate::ui::place::one_line;
 use crate::ui::row_light::row_light;
 use crate::ui::rows_at::{LineAt, RowAt, rows_at};
-use crate::ui::stays::{Hold, stays};
+use crate::ui::stays::{Tell, stays};
 use crate::ui::style;
 use crate::ui::text_width::{measure, shorten, shorten_lines, shorten_middle};
 use crate::ui::thin_scroll::thin_scroll;
@@ -130,9 +129,9 @@ fn tree<'a>(app: &'a App, room: Size) -> Element<'a, Message> {
     let lines = lines.collect();
     let height = tree.height;
     let mut tables = Tables::default();
-    let held = app.nav_held(&tree);
-    let top = held.map_or(app.nav_view.top, |held| held.top);
-    let top = limit_top(top, height, room.height);
+    let wanted = app.nav_wanted(&tree, room);
+    let wanted = wanted.map(|top| limit_top(top, height, room.height));
+    let top = wanted.unwrap_or_else(|| limit_top(app.nav_view.top, height, room.height));
 
     // iced scrolls by whole pixels.
     let pinned = tree.pinned(top.round());
@@ -163,17 +162,16 @@ fn tree<'a>(app: &'a App, room: Size) -> Element<'a, Message> {
     let rows = rows_at(rows.collect(), lines, height);
     let rows = scrollable(container(rows).padding(iced::Padding::ZERO.bottom(BOTTOM)))
         .direction(Direction::Vertical(Scrollbar::hidden()))
-        .id(scroll_id())
         .height(Fill)
         .width(Fill);
-    let hold = held.map(|held| Hold {
-        id: held.id,
-        to: top,
-        done: held.last.then_some(Message::NavigatorSettled(held.id)),
-    });
-    let scrolled = |view, by_user| Message::NavigatorScrolled { view, by_user };
-    let rows = stays(rows, stay, hold, app.nav_view, scrolled);
-    thin_scroll(rows, app.motion.enabled)
+    let settled = app.nav_settled().map(Message::NavigatorSettled);
+    let tell = Tell {
+        known: app.nav_view,
+        view: Message::NavigatorView,
+        settled,
+    };
+    let rows = stays(rows, stay, wanted, tell);
+    thin_scroll(rows, app.motion.enabled, Message::NavigatorScrolled)
 }
 
 /// What makes a row the same one after the rows above it came or went.
@@ -581,79 +579,4 @@ pub fn tip<'a, M: 'a>(content: impl text::IntoFragment<'a>) -> Element<'a, M> {
         .max_width(600)
         .style(style::popup)
         .into()
-}
-
-fn scroll_id() -> iced::widget::Id {
-    iced::widget::Id::from("navigator-scroll")
-}
-
-/// Scrolls until a row is in view.
-pub(crate) struct Reveal {
-    /// As it is when nothing folds anymore, in any width. iced keeps an offset
-    /// below the end of what it scrolls, and goes on to it while that grows,
-    /// until the user scrolls.
-    pub tree: Tree,
-    /// Which of its rows.
-    pub row: usize,
-    /// How much of the top of the view is covered when it is there.
-    pub covered: f32,
-}
-
-/// The heights and the offset are those of the moment that it happens: the app
-/// can know older ones.
-pub(crate) fn reveal(reveal: Reveal) -> iced::Task<Message> {
-    use iced::advanced::widget::Operation;
-    use iced::advanced::widget::operation::{Outcome, Scrollable};
-    use iced::widget::operation::AbsoluteOffset;
-    use iced::{Rectangle, Vector};
-
-    struct Scroll {
-        to: Reveal,
-        done: bool,
-    }
-
-    impl Operation<Message> for Scroll {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) {
-            operate(self);
-        }
-
-        fn scrollable(
-            &mut self,
-            id: Option<&iced::widget::Id>,
-            bounds: Rectangle,
-            _content: Rectangle,
-            translation: Vector,
-            state: &mut dyn Scrollable,
-        ) {
-            if id != Some(&scroll_id()) {
-                return;
-            }
-            let Reveal { tree, row, covered } = &mut self.to;
-            tree.fit(bounds.width);
-            let row = &tree.rows[*row];
-            let (top, bottom) = (row.top - *covered, row.top + row.height);
-            let from = limit_top(translation.y, tree.height, bounds.height);
-            // Also when it stays: iced can still have an offset below the end
-            // from before, and would go there when a list opens.
-            let to = scroll_to_show(top, bottom, from, bounds.height);
-            state.scroll_to(AbsoluteOffset {
-                x: None,
-                y: Some(to.unwrap_or(translation.y)),
-            });
-            self.done = true;
-        }
-
-        fn finish(&self) -> Outcome<Message> {
-            if self.done {
-                Outcome::Some(Message::NavigatorRevealed)
-            } else {
-                Outcome::None
-            }
-        }
-    }
-
-    iced::advanced::widget::operate(Scroll {
-        to: reveal,
-        done: false,
-    })
 }

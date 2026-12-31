@@ -26,14 +26,17 @@ const COMES: Duration = Duration::from_millis(200);
 const STAYS: Duration = Duration::from_millis(1000);
 
 /// `content` is a scrollable that hides its own scrollbar, or has that inside.
-/// Without `animate` the scrollbar comes and goes at once.
+/// Without `animate` the scrollbar comes and goes at once. `scrolled` tells where
+/// the user scrolled to, and not what the app or a shorter content did.
 pub fn thin_scroll<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     animate: bool,
+    scrolled: fn(f32) -> Message,
 ) -> Element<'a, Message> {
     Element::new(ThinScroll {
         content: content.into(),
         animate,
+        scrolled,
     })
 }
 
@@ -291,6 +294,7 @@ impl Bar {
 struct ThinScroll<'a, Message> {
     content: Element<'a, Message>,
     animate: bool,
+    scrolled: fn(f32) -> Message,
 }
 
 impl<Message> ThinScroll<'_, Message> {
@@ -312,6 +316,14 @@ impl<Message> ThinScroll<'_, Message> {
             to,
         );
         tree.state.downcast_mut::<Bar>().scrolled_to(now);
+    }
+
+    /// `before` is the offset before an event.
+    fn tell(&self, tree: &Tree, before: f32, shell: &mut Shell<'_, Message>) {
+        let now = tree.state.downcast_ref::<Bar>().scroll.offset;
+        if now != before {
+            shell.publish((self.scrolled)(now));
+        }
     }
 }
 
@@ -402,10 +414,14 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ThinScroll<'_, Me
         let content = layout.children().next().unwrap();
         let bounds = layout.bounds();
         let bar = tree.state.downcast_mut::<Bar>();
+        let before = bar.scroll.offset;
         let over_bar = cursor.is_over(strip(bounds));
         bar.mouse(over_bar || cursor.is_over(bounds), over_bar, shell);
         if let Some(to) = bar.drag(event, cursor, |at| at.y - bounds.y) {
             self.sync(tree, content, renderer, Some(to));
+            // As iced rounds it.
+            self.sync(tree, content, renderer, None);
+            self.tell(tree, before, shell);
             shell.capture_event();
             shell.request_redraw();
             return;
@@ -425,6 +441,7 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for ThinScroll<'_, Me
             viewport,
         );
         self.sync(tree, content, renderer, None);
+        self.tell(tree, before, shell);
         let bar = tree.state.downcast_mut::<Bar>();
         bar.after(event, self.animate, shell);
     }

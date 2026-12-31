@@ -130,17 +130,12 @@ pub enum Message {
     PaneResized(pane_grid::ResizeEvent),
     Toggle(Node),
     Select(Node),
-    /// The navigator scrolled, or it or the tree got another size.
-    NavigatorScrolled {
-        view: NavView,
-        /// Something else scrolled it than the app that holds a row in place.
-        by_user: bool,
-    },
-    /// The app scrolled the navigator, so there has to be a new frame. It does
-    /// not say where to: this can come after the user scrolled on.
-    NavigatorRevealed,
-    /// The view of the navigator is where it stays after a list changed, as asked
-    /// by the hold with this number.
+    /// The view of the navigator is at another place or has another size.
+    NavigatorView(NavView),
+    /// The user scrolled the navigator to here.
+    NavigatorScrolled(f32),
+    /// The view of the navigator is where it stays after a key or after a list
+    /// changed. The number is that of [`App::nav_settled`].
     NavigatorSettled(u64),
     Editor(TabId, text_editor::Action),
     /// Undo (or redo) the last edit in a tab's SQL editor.

@@ -1,8 +1,11 @@
 //! The navigator tree on the left.
 
+use iced::Size;
+
 use super::tree::place_at_top;
 use super::*;
-use crate::ui::navigator::Reveal;
+use crate::ui::focus::scroll_to_show;
+use crate::ui::navigator::limit_top;
 
 /// The item one level up in the navigator tree.
 pub(super) fn parent_of(node: &Node) -> Option<Node> {
@@ -16,8 +19,6 @@ pub(super) fn parent_of(node: &Node) -> Option<Node> {
 /// A row that stays where it is on the screen while lists around it change.
 #[derive(Debug)]
 pub(super) struct Hold {
-    /// Another number for each, so the view knows a new one.
-    id: u64,
     node: Node,
     /// From the top of the view to its own place, which can be above that.
     own: f32,
@@ -36,24 +37,37 @@ pub(super) enum Change {
     Replaced,
 }
 
-/// Where the view is while a row is held.
-#[derive(Clone, Copy)]
-pub struct Held {
-    pub id: u64,
-    pub top: f32,
-    /// Nothing folds anymore, so this is the last time.
-    pub last: bool,
+/// What decides where the view of the navigator is, until it is there and nothing
+/// folds anymore, or until the user scrolls.
+#[derive(Debug)]
+pub(super) enum Place {
+    /// After a key: the selected row is in view, whatever changes.
+    Selected,
+    /// After another change of a list.
+    Hold(Hold),
+    /// Where the user scrolled to. When a tooltip comes or goes, iced lays out
+    /// again before the app hears of the scroll, and takes it back.
+    At(f32),
 }
 
 impl App {
     pub(super) fn on_toggle(&mut self, node: Node) -> Task<Message> {
+        self.forget_key();
         self.toggle(node);
         Task::none()
     }
 
     pub(super) fn on_select(&mut self, node: Node) -> Task<Message> {
+        self.forget_key();
         self.select(node);
         Task::none()
+    }
+
+    /// A click is on what is in view: nothing has to scroll for it.
+    fn forget_key(&mut self) {
+        if matches!(self.nav_place, Some(Place::Selected)) {
+            self.nav_place = None;
+        }
     }
 
     pub(super) fn select(&mut self, node: Node) {
@@ -97,20 +111,26 @@ impl App {
         }
     }
 
-    pub(super) fn navigator_scrolled(&mut self, view: NavView, by_user: bool) -> Task<Message> {
+    pub(super) fn navigator_view(&mut self, view: NavView) -> Task<Message> {
         self.nav_view = view;
-        if by_user && let Some(hold) = self.nav_hold.take() {
+        Task::none()
+    }
+
+    pub(super) fn navigator_scrolled(&mut self, top: f32) -> Task<Message> {
+        self.nav_view.top = top;
+        match self.nav_place.take() {
             // From here on.
-            self.hold_view(&hold.node, Change::Folds);
+            Some(Place::Hold(hold)) => self.hold_view(&hold.node, Change::Folds),
+            _ => self.set_nav_place(Some(Place::At(top))),
         }
         Task::none()
     }
 
     /// Has to come before the list of a node changes. What the user looks at stays
     /// where it is: the node, or the selected row when a list arrives above it, or
-    /// else the first row in view.
+    /// else the first row in view. After a key, that goes on to decide.
     pub(super) fn hold_view(&mut self, node: &Node, change: Change) {
-        if self.nav_view.size.height <= 0.0 {
+        if self.nav_view.size.height <= 0.0 || matches!(self.nav_place, Some(Place::Selected)) {
             return;
         }
         let tree = self.tree(self.nav_width());
@@ -147,72 +167,81 @@ impl App {
                 _ => (row.top - top, at),
             };
             Hold {
-                id: self.nav_holds + 1,
                 node: held.clone(),
                 own,
                 at,
                 open: self.folded(held),
             }
         });
-        self.nav_holds += 1;
-        self.nav_hold = hold;
+        self.set_nav_place(hold.map(Place::Hold));
+    }
+
+    fn set_nav_place(&mut self, place: Option<Place>) {
+        self.nav_places += 1;
+        self.nav_place = place;
     }
 
     /// How far the view is scrolled in this tree.
     fn nav_top(&self, tree: &Tree) -> f32 {
-        let top = self.nav_held(tree).map_or(self.nav_view.top, |h| h.top);
-        ui::navigator::limit_top(top, tree.height, self.nav_view.size.height).round()
+        let size = Size::new(self.nav_width(), self.nav_view.size.height);
+        let top = self.nav_wanted(tree, size).unwrap_or(self.nav_view.top);
+        limit_top(top, tree.height, size.height).round()
     }
 
-    /// Where the view has to be for the row that is held.
-    pub fn nav_held(&self, tree: &Tree) -> Option<Held> {
-        let hold = self.nav_hold.as_ref()?;
-        let row = tree.rows.iter().position(|r| r.node() == Some(&hold.node));
-        let top = row.map_or(self.nav_view.top, |i| {
-            let row = &tree.rows[i];
-            // When its list closes, the rows below come up to it, and then the
-            // view goes back with them. A row that was pushed out comes back.
-            let at = if hold.open > 0.0 && !self.is_open(&hold.node) {
-                let part = self.folded(&hold.node) / hold.open;
-                ui::anim::lerp(hold.at.max(place_at_top(row)), hold.at, part)
-            } else {
-                hold.at
-            };
-            (row.top - hold.own).min(tree.list_end(i) - ROW - at)
-        });
-        Some(Held {
-            id: hold.id,
-            top,
-            last: !self.is_folding(),
-        })
+    /// Where a view of this size has to be, if the app decides that. It can be
+    /// below the end of the tree.
+    pub fn nav_wanted(&self, tree: &Tree, view: Size) -> Option<f32> {
+        let top = match self.nav_place.as_ref()? {
+            Place::Selected => self.top_for_selected(view),
+            Place::Hold(hold) => self.top_for_held(tree, hold),
+            Place::At(top) => Some(*top),
+        };
+        // Also when it can stay there: iced can have an offset beyond the end, and
+        // would go there when a list opens.
+        Some(top.unwrap_or(self.nav_view.top))
     }
 
-    pub(super) fn navigator_settled(&mut self, id: u64) -> Task<Message> {
-        if self.nav_hold.as_ref().is_some_and(|h| h.id == id) && !self.is_folding() {
-            self.nav_hold = None;
+    fn top_for_held(&self, tree: &Tree, hold: &Hold) -> Option<f32> {
+        let mut rows = tree.rows.iter();
+        let i = rows.position(|r| r.node() == Some(&hold.node))?;
+        let row = &tree.rows[i];
+        // When its list closes, the rows below come up to it, and then the
+        // view goes back with them. A row that was pushed out comes back.
+        let at = if hold.open > 0.0 && !self.is_open(&hold.node) {
+            let part = self.folded(&hold.node) / hold.open;
+            ui::anim::lerp(hold.at.max(place_at_top(row)), hold.at, part)
+        } else {
+            hold.at
+        };
+        Some((row.top - hold.own).min(tree.list_end(i) - ROW - at))
+    }
+
+    /// Where all of the selected row is in view when nothing folds anymore, as
+    /// close as possible to where the view is. `None` when it is so already.
+    fn top_for_selected(&self, view: Size) -> Option<f32> {
+        let tree = self.tree_after_folds(view.width);
+        let selected = |r: &&TreeRow| r.node().is_some() && r.node() == self.selected.as_ref();
+        let row = tree.rows.iter().find(selected)?;
+        let (top, bottom) = (row.top - place_at_top(row), row.top + row.height);
+        let from = limit_top(self.nav_view.top, tree.height, view.height);
+        scroll_to_show(top, bottom, from, view.height)
+    }
+
+    /// Whether the view is where it stays, with the number of what decided that.
+    pub fn nav_settled(&self) -> Option<u64> {
+        (self.nav_place.is_some() && !self.is_folding()).then_some(self.nav_places)
+    }
+
+    pub(super) fn navigator_settled(&mut self, number: u64) -> Task<Message> {
+        if self.nav_settled() == Some(number) {
+            self.nav_place = None;
         }
         Task::none()
     }
 
-    /// The view is where the selected row is, whatever changes.
-    pub(super) fn navigator_revealed(&mut self) -> Task<Message> {
-        self.nav_hold = None;
-        Task::none()
-    }
-
-    /// Scrolls the navigator so all of the selected row is in view, when the
-    /// lists that fold now are done.
-    pub fn reveal_selected(&self) -> Task<Message> {
-        let tree = self.tree_after_folds(f32::INFINITY);
-        let selected = |r: &TreeRow| r.node().is_some() && r.node() == self.selected.as_ref();
-        let Some(row) = tree.rows.iter().position(selected) else {
-            return Task::none();
-        };
-        ui::navigator::reveal(Reveal {
-            covered: place_at_top(&tree.rows[row]),
-            tree,
-            row,
-        })
+    /// Brings all of the selected row in view.
+    pub(super) fn reveal_selected(&mut self) {
+        self.set_nav_place(Some(Place::Selected));
     }
 
     /// The width of the tree, or an infinite one as long as it is not known.

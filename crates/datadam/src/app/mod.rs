@@ -187,9 +187,9 @@ pub struct App {
     pub expanded: HashSet<Node>,
     pub selected: Option<Node>,
     pub nav_view: NavView,
-    nav_hold: Option<navigator::Hold>,
+    nav_place: Option<navigator::Place>,
     /// How many there were.
-    nav_holds: u64,
+    nav_places: u64,
     pub menu: Option<OpenMenu>,
     pub theme: ThemeChoice,
     /// Whether a result is in the monospaced font.
@@ -315,8 +315,8 @@ impl App {
             expanded: HashSet::new(),
             selected: None,
             nav_view: NavView::default(),
-            nav_hold: None,
-            nav_holds: 0,
+            nav_place: None,
+            nav_places: 0,
             menu: None,
             theme: settings.view.theme,
             mono_grid: settings.view.mono_grid,
@@ -407,7 +407,9 @@ impl App {
             Message::Frame(at) => at,
             // These come while a frame is made. With another time a list that folds
             // would have another height, which would be told again.
-            Message::NavigatorScrolled { .. } | Message::NavigatorSettled(_) => self.motion.now,
+            Message::NavigatorView(_)
+            | Message::NavigatorScrolled(_)
+            | Message::NavigatorSettled(_) => self.motion.now,
             _ => Instant::now(),
         };
 
@@ -524,8 +526,8 @@ impl App {
             Message::PaneResized(e) => self.resize_panes(e),
             Message::Toggle(node) => self.on_toggle(node),
             Message::Select(node) => self.on_select(node),
-            Message::NavigatorScrolled { view, by_user } => self.navigator_scrolled(view, by_user),
-            Message::NavigatorRevealed => self.navigator_revealed(),
+            Message::NavigatorView(view) => self.navigator_view(view),
+            Message::NavigatorScrolled(top) => self.navigator_scrolled(top),
             Message::NavigatorSettled(id) => self.navigator_settled(id),
             Message::Editor(tab, action) => self.editor_action(tab, action),
             Message::UndoEdit { tab, redo } => self.undo_edit(tab, redo),
