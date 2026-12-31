@@ -7,7 +7,7 @@
 //! - `state`, `message`: the types the UI works with
 //! - `shell`: view, subscriptions, toasts, log, menus, clipboard, quitting
 //! - `keys`: panes, arrow keys and shortcuts
-//! - `navigator`: the tree on the left; `tree`: its rows and their places
+//! - `navigator`: the tree on the left; `tree`: its rows and their places; `filter`: the field above it
 //! - `connections`: connecting, passwords, the connection dialog
 //! - `connector`: the adapter that fits a connection's type
 //! - `query`: the SQL editor; `edit_history`: undo and redo in it; `data`: the data viewer and row edits;
@@ -75,6 +75,7 @@ pub mod connector;
 mod data;
 mod edit_history;
 mod exporting;
+mod filter;
 mod grid;
 mod history;
 mod keys;
@@ -184,7 +185,12 @@ pub struct App {
     launched: bool,
     pub log: Vec<String>,
     pub panes: pane_grid::State<MainPane>,
+    /// What is open without a filter. With one, see [`App::is_open`].
     pub expanded: HashSet<Node>,
+    /// As typed in the field above the navigator.
+    pub nav_filter: String,
+    /// Folded by hand since the filter last changed.
+    pub filter_folded: HashSet<Node>,
     pub selected: Option<Node>,
     pub nav_view: NavView,
     nav_place: Option<navigator::Place>,
@@ -313,6 +319,8 @@ impl App {
             log: Vec::new(),
             panes,
             expanded: HashSet::new(),
+            nav_filter: String::new(),
+            filter_folded: HashSet::new(),
             selected: None,
             nav_view: NavView::default(),
             nav_place: None,
@@ -482,6 +490,9 @@ impl App {
             Message::QuitRequested(logout) => self.system_quit(logout),
             Message::Exit => self.exit(),
             Message::NavKey { key, shift } => self.nav_key(key, shift),
+            Message::NavigatorKey { key, in_filter } => self.on_navigator_key(key, in_filter),
+            Message::NavigatorFilter(text) => self.set_filter(text),
+            Message::FocusNavigatorFilter => self.focus_filter(),
             Message::PaneClicked(pane) => self.pane_clicked(pane),
             Message::Escape => self.escape(),
             Message::CellPress { tab, row, col } => self.cell_press(tab, row, col),

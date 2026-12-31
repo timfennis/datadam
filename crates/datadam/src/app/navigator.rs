@@ -50,6 +50,22 @@ pub(super) enum Place {
     At(f32),
 }
 
+impl Hold {
+    /// A row this far below the top of the view.
+    pub(super) fn at(node: Node, at: f32) -> Self {
+        Self {
+            node,
+            own: at,
+            at,
+            open: 0.0,
+        }
+    }
+
+    pub(super) fn node(&self) -> &Node {
+        &self.node
+    }
+}
+
 impl App {
     pub(super) fn on_toggle(&mut self, node: Node) -> Task<Message> {
         self.forget_key();
@@ -178,7 +194,7 @@ impl App {
         self.set_nav_place(hold.map(Place::Hold));
     }
 
-    fn set_nav_place(&mut self, place: Option<Place>) {
+    pub(super) fn set_nav_place(&mut self, place: Option<Place>) {
         self.nav_places += 1;
         self.nav_place = place;
     }
@@ -247,7 +263,7 @@ impl App {
     }
 
     /// The width of the tree, or an infinite one as long as it is not known.
-    fn nav_width(&self) -> f32 {
+    pub(super) fn nav_width(&self) -> f32 {
         let width = self.nav_view.size.width;
         if width > 0.0 { width } else { f32::INFINITY }
     }

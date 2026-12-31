@@ -582,9 +582,9 @@ fn a_user_who_scrolls_right_after_a_key_stays_there() {
     let _ = window.app.update(Message::Select(selected));
     // As if nothing was told yet.
     window.app.nav_view = Default::default();
-    let key = Message::NavKey {
+    let key = Message::NavigatorKey {
         key: Named::ArrowDown,
-        shift: false,
+        in_filter: false,
     };
     let late = window.app.update(key);
     wheel(&mut window, 60_000.0);
@@ -735,9 +735,9 @@ fn a_row_below_a_long_error_is_revealed_before_the_app_knows_the_width() {
         press(&mut window, key);
     }
     for _ in 0..100 {
-        let _ = window.app.update(Message::NavKey {
+        let _ = window.app.update(Message::NavigatorKey {
             key: Named::ArrowDown,
-            shift: false,
+            in_filter: false,
         });
     }
     // Only the last one is done, as if there was no time for the others.

@@ -214,6 +214,7 @@ impl App {
             Node::Conn(c) | Node::Db(c, _) | Node::Table(c, ..) => *c != id,
         };
         self.expanded.retain(other);
+        self.filter_folded.retain(other);
         self.folds.retain(|n, _| other(n));
     }
 
@@ -413,8 +414,10 @@ impl App {
                 }
                 match result {
                     Ok(tables) => self.list_arrives(Node::Db(id, db.clone()), |app| {
+                        app.filter_list(id, &db, &tables);
                         let state = app.conns.entry(id).or_default();
-                        state.tables.insert(db, Load::Ready(tables));
+                        state.tables.insert(db.clone(), Load::Ready(tables));
+                        app.keep_open(&Node::Db(id, db));
                     }),
                     Err(e) => {
                         self.hold_view(&Node::Db(id, db.clone()), Change::Arrives);

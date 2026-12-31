@@ -35,6 +35,7 @@ impl App {
             }
             Action::RefreshDatabases(id) => {
                 self.hold_view(&Node::Conn(id), Change::Replaced);
+                self.keep_open(&Node::Conn(id));
                 let state = self.conns.entry(id).or_default();
                 state.databases = Load::Loading;
                 state.tables.clear();
@@ -55,6 +56,7 @@ impl App {
             Action::LoadTables(id, database) => {
                 let node = Node::Db(id, database.clone());
                 self.hold_view(&node, Change::Replaced);
+                self.keep_open(&node);
                 let state = self.conns.entry(id).or_default();
                 state.tables.insert(database.clone(), Load::Loading);
                 self.dispatch(id, Request::ListTables { conn: id, database });

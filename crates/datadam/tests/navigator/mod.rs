@@ -198,8 +198,8 @@ pub fn tree_area(window: &Window) -> Rectangle {
     let regions = layout.pane_regions(3.0, 0.0, size);
     let pane = *regions.values().find(|r| r.x == 0.0).expect("a pane");
     let header = window.bounds("Database Navigator").expect("the header");
-    // Half the first row above its middle.
-    let top = header.y + 31.8;
+    // Half the first row above its middle, with the filter in between.
+    let top = header.y + 31.8 + 32.2;
     Rectangle {
         y: top,
         height: size.height - 6.0 - top,

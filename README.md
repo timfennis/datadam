@@ -95,8 +95,9 @@ page, put it in Applications, and do step 3 as well.
 - **Keyboard control of the main window**: Tab and Shift+Tab move between the navigator, the
   SQL editor and the result grid; the active pane has a coloured border (a click makes a pane
   active too). In the grid the arrow keys move the selected cell and Shift+arrow grows the
-  block. In the navigator Up and Down move, Right expands, Left collapses or goes up, and
-  Enter opens a table. In the SQL editor Tab indents; Esc leaves the editor.
+  block. In the navigator Up and Down move, Right expands, Left collapses or goes up,
+  Enter opens a table, and Cmd/Ctrl+F goes to the filter: Down leaves it for the first match,
+  and Esc clears it. In the SQL editor Tab indents; Esc leaves the editor.
 - **Connection modes**: *Read only* refuses writing SQL (before anything is sent) and row
   edits, and makes every session read-only on the server too (`SET SESSION TRANSACTION READ
   ONLY`, or `default_transaction_read_only` in PostgreSQL) so it refuses what slips through.
@@ -112,6 +113,8 @@ page, put it in Applications, and do step 3 as well.
   too, and so has every window that changes data. An SQL tab on MySQL or MariaDB without a chosen
   database shows where its session really is, also after a typed `USE`.
 - **Database Navigator**: connection → databases → tables/views, loaded lazily when expanded.
+  The field above it keeps the tables and views with some text in their name. It only looks in
+  what is loaded.
   An icon shows the type of each connection: a dolphin (MySQL), a seal (MariaDB) or an elephant
   (PostgreSQL).
   The + makes a new connection, as File > New connection does.

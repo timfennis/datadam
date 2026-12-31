@@ -815,7 +815,8 @@ fn no_frames_are_asked_for_while_nothing_moves() {
 }
 
 fn key(key: Named) -> Message {
-    Message::NavKey { key, shift: false }
+    let in_filter = false;
+    Message::NavigatorKey { key, in_filter }
 }
 
 /// Goes through what folds since then, without a frame before it.

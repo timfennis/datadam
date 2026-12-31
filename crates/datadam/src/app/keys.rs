@@ -33,6 +33,9 @@ pub(super) fn shortcut(
         keyboard::Key::Character("c") if modifiers.command() && free => {
             return Some(Message::CopySelection);
         }
+        keyboard::Key::Character("f") if modifiers.command() && free => {
+            return Some(Message::FocusNavigatorFilter);
+        }
         keyboard::Key::Character("c" | "x") if modifiers.command() && !free => {
             return Some(Message::CopiedInField);
         }
@@ -199,7 +202,23 @@ impl App {
             },
             _ if self.active_pane() == ActivePane::Grid => self.grid_key(key, shift),
             _ if self.active_pane() == ActivePane::Drawing => self.drawing_key(key),
-            _ if self.active_pane() == ActivePane::Navigator => self.navigator_key(key),
+            _ if self.active_pane() == ActivePane::Navigator => {
+                iced::advanced::widget::operate(ui::focus::which_focused(vec![
+                    ui::navigator::filter_id(),
+                ]))
+                .map(move |field| Message::NavigatorKey {
+                    key,
+                    in_filter: field.is_some(),
+                })
+            }
+            _ => Task::none(),
+        }
+    }
+
+    pub(super) fn on_navigator_key(&mut self, key: key::Named, in_filter: bool) -> Task<Message> {
+        match key {
+            _ if !in_filter => self.navigator_key(key),
+            key::Named::ArrowDown => self.leave_filter_down(),
             _ => Task::none(),
         }
     }
@@ -378,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_by_a_text_field_is_noticed() {
+    fn shortcuts_with_a_letter_know_whether_a_field_used_it() {
         let press = |c: &str, status| {
             let key = keyboard::Key::Character(c.into());
             let event = keyboard::Event::KeyPressed {
@@ -397,6 +416,11 @@ mod tests {
             assert!(matches!(press(c, used), Some(Message::CopiedInField)));
         }
         assert!(matches!(press("c", free), Some(Message::CopySelection)));
+        assert!(matches!(
+            press("f", free),
+            Some(Message::FocusNavigatorFilter)
+        ));
+        assert!(press("f", used).is_none());
         assert!(press("x", free).is_none() && press("v", used).is_none());
     }
 }

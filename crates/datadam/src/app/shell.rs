@@ -72,6 +72,10 @@ impl App {
             q.selection = None;
         } else if self.active_pane() == ActivePane::Drawing {
             self.leave_drawing();
+        } else if self.pane == ActivePane::Navigator && !self.nav_filter.is_empty() {
+            // Not `active_pane`: that is the navigator too while a field in a tab
+            // without rows has the focus.
+            return self.clear_filter();
         }
         Task::none()
     }

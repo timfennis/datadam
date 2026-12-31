@@ -9,7 +9,8 @@ use std::time::Instant;
 use iced::mouse::Interaction;
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
-    button, column, container, mouse_area, responsive, row, rule, scrollable, space, text, tooltip,
+    Id, button, column, container, mouse_area, responsive, row, rule, scrollable, space, text,
+    text_input, tooltip,
 };
 use iced::{Alignment, Element, Fill, Font, Size};
 
@@ -69,6 +70,31 @@ const EXTRA: f32 = 10.0 * ROW;
 /// State shown for connections that were never opened.
 static EMPTY: LazyLock<ConnState> = LazyLock::new(ConnState::default);
 
+/// The field "Filter tables".
+pub fn filter_id() -> Id {
+    Id::new("navigator-filter")
+}
+
+/// The field, and below it that nothing was found.
+fn filter(app: &App) -> Element<'_, Message> {
+    let field = text_input("Filter tables", &app.nav_filter)
+        .id(filter_id())
+        .on_input(Message::NavigatorFilter)
+        .size(style::size::BODY)
+        .padding([5, 8])
+        .style(|theme, status| {
+            let mut look = text_input::default(theme, status);
+            // As the highlight of a row.
+            look.border.radius = 4.0.into();
+            look
+        });
+    let nothing = app.finds_nothing().then(|| {
+        let nothing = text("No loaded table matches").size(style::size::SMALL);
+        container(nothing.style(style::weak_text)).padding([0.0, LEFT])
+    });
+    column![field].push(nothing).spacing(4).into()
+}
+
 pub fn view(app: &App) -> Element<'_, Message> {
     let header = row![
         text("Database Navigator")
@@ -103,7 +129,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     // The height of an error depends on the width.
     let tree = responsive(move |room| tree(app, room));
-    column![header, progress, tree].spacing(4).into()
+    column![header, progress, filter(app), tree]
+        .spacing(4)
+        .into()
 }
 
 /// Where a view of a tree starts, limited to what the tree has: it can have
@@ -325,7 +353,10 @@ pub fn status_tip(driver: DriverKind, status: &ConnStatus) -> String {
 
 fn database_row(app: &App, conn: ConnId, db: String) -> Element<'_, Message> {
     let count = match app.conns.get(&conn).and_then(|s| s.tables.get(&db)) {
-        Some(Load::Ready(tables)) => Some(aside(tables.len().to_string())),
+        Some(Load::Ready(tables)) => Some(aside(match app.kept_tables(conn, &db) {
+            Some(kept) => format!("{} of {}", kept.len(), tables.len()),
+            None => tables.len().to_string(),
+        })),
         _ => None,
     };
     let icon = Some(Icon::Database);

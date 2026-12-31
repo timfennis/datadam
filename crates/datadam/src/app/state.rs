@@ -30,6 +30,9 @@ pub struct ConnState {
     pub status: ConnStatus,
     pub databases: Load<Vec<String>>,
     pub tables: HashMap<String, Load<Vec<TableInfo>>>,
+    /// Which of the tables of each loaded database the filter of the navigator
+    /// keeps, by their place in the list. Empty without a filter.
+    pub(super) kept: HashMap<String, Vec<usize>>,
     /// When `status` last changed (drives the "ping" on the status dot).
     pub since: Option<Instant>,
     /// When loading the databases failed, and the tables of each: such an

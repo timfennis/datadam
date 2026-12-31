@@ -272,7 +272,8 @@ impl App {
                 Load::Idle | Load::Loading => busy(tree, "Loading databases…"),
                 Load::Failed(e) => error(tree, e),
                 Load::Ready(databases) => {
-                    for database in databases {
+                    let shown = databases.iter().filter(|d| !self.is_filtered_out(*id, d));
+                    for database in shown {
                         self.add(tree, Node::Db(*id, database.clone()), parent(), look);
                     }
                 }
@@ -284,8 +285,13 @@ impl App {
                     tree.push(RowKind::Note("(no tables)"), depth, parent(), ROW);
                 }
                 Some(Load::Ready(tables)) => {
-                    tree.rows.reserve(tables.len());
-                    for table in tables {
+                    let kept = self.kept_tables(*id, database);
+                    let shown: Vec<&TableInfo> = match kept {
+                        Some(kept) => kept.iter().filter_map(|i| tables.get(*i)).collect(),
+                        None => tables.iter().collect(),
+                    };
+                    tree.rows.reserve(shown.len());
+                    for table in shown {
                         let table = Node::Table(*id, database.clone(), table.name.clone());
                         tree.push(RowKind::Node(table), depth, parent(), ROW);
                     }
@@ -305,9 +311,11 @@ impl App {
         tree.height
     }
 
-    /// Whether a node is open, or on its way there.
+    /// Whether a node is open, or on its way there. A filter opens those with a
+    /// match below them, until they are folded by hand.
     pub fn is_open(&self, node: &Node) -> bool {
-        self.expanded.contains(node)
+        !self.filter_folded.contains(node)
+            && (self.expanded.contains(node) || self.has_match_below(node))
     }
 
     /// How far a node is open now: 0 when it is closed, 1 when it is open.
@@ -335,10 +343,16 @@ impl App {
         }
         let (from, arrow) = (self.folded(node), self.arrow_turned(node));
         self.hold_view(node, Change::Folds);
-        if open {
-            self.expanded.insert(node.clone());
-        } else {
+        if !open && self.is_filtering() {
+            // What was open comes back with another text.
+            self.filter_folded.insert(node.clone());
+        } else if !open {
             self.expanded.remove(node);
+        } else {
+            self.filter_folded.remove(node);
+            if !self.is_open(node) {
+                self.expanded.insert(node.clone());
+            }
         }
         self.fold(node.clone(), from, arrow);
     }

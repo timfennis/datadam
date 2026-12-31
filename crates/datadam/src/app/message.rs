@@ -67,6 +67,15 @@ pub enum Message {
         key: key::Named,
         shift: bool,
     },
+    /// The same in the navigator, once it is known whether the filter has the focus.
+    NavigatorKey {
+        key: key::Named,
+        in_filter: bool,
+    },
+    /// The text in the filter of the navigator.
+    NavigatorFilter(String),
+    /// Ctrl+F: to the filter, when the navigator has the keyboard.
+    FocusNavigatorFilter,
     /// A click somewhere in a pane.
     PaneClicked(ActivePane),
     /// Redraws while something moves; carries the frame time.
