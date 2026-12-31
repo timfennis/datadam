@@ -11,8 +11,6 @@ use iced::advanced::{layout, mouse, overlay, renderer};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::{Border, Color, Element, Event, Length, Rectangle, Size, Vector, touch};
 
-use crate::ui::navigator::scroll_to_show;
-
 /// What a focused widget does with a key.
 enum Reaction<Message> {
     Send(Message),
@@ -380,6 +378,23 @@ fn move_focus(back: bool, mut operate: impl FnMut(&mut dyn Operation)) {
     };
     operate(&mut Focus { target, current: 0 });
     operate(&mut SelectText { target, current: 0 });
+}
+
+/// Where a view (from `view_top`, `view_height` high) must start to show a
+/// row from `top` to `bottom`; `None` when it shows the row already.
+pub(super) fn scroll_to_show(
+    top: f32,
+    bottom: f32,
+    view_top: f32,
+    view_height: f32,
+) -> Option<f32> {
+    if top < view_top {
+        Some(top)
+    } else if bottom > view_top + view_height {
+        Some(bottom - view_height)
+    } else {
+        None
+    }
 }
 
 /// Where the focused stop is in the scrollable around it.
@@ -872,5 +887,26 @@ impl<Message: Clone> Widget<Message, iced::Theme, iced::Renderer> for Keys<'_, M
             viewport,
             translation,
         )
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::scroll_to_show;
+
+    // A 100 px high view of the content from y = 50.
+    #[test]
+    fn a_row_in_view_needs_no_scroll() {
+        assert_eq!(scroll_to_show(60.0, 84.0, 50.0, 100.0), None);
+    }
+
+    #[test]
+    fn a_row_above_scrolls_up_to_it() {
+        assert_eq!(scroll_to_show(20.0, 44.0, 50.0, 100.0), Some(20.0));
+    }
+
+    #[test]
+    fn a_row_below_scrolls_down_until_it_fits() {
+        assert_eq!(scroll_to_show(160.0, 184.0, 50.0, 100.0), Some(84.0));
     }
 }

@@ -264,11 +264,12 @@ fn an_error_is_at_most_three_lines() {
         app.conns.get_mut(&id).unwrap().status = ConnStatus::Failed(error.into());
         let tree = app.tree(width);
         check_places(&tree);
+        let RowKind::Error { all, shown } = &tree.rows[1].kind else {
+            panic!("{:?}", tree.rows[1]);
+        };
         // All of it is there for the tooltip.
-        assert_eq!(tree.rows[1].kind, RowKind::Error(error.into()));
-        let (shown, height) = error_text(error, 1, width);
-        assert_eq!(tree.rows[1].height, height);
-        (shown, height)
+        assert_eq!(all, error);
+        (shown.clone(), tree.rows[1].height)
     };
     let (shown, height) = fail(&long, 200.0);
     assert!(
@@ -354,4 +355,35 @@ fn the_level_of_the_selection_is_lit() {
     assert_eq!(app.lit_level(), Some(conn.clone()));
     app.toggle(conn);
     assert_eq!(app.lit_level(), None);
+}
+
+#[test]
+fn the_rows_in_view_are_those_with_a_part_in_it() {
+    let (mut app, id) = shop();
+    app.toggle(db(id, "a"));
+    wait(&mut app, 200);
+    // Seven rows.
+    let tree = app.tree(200.0);
+    for (top, height, rows) in [
+        (0.0, 2.0 * ROW, 0..2),
+        (0.0, 2.0 * ROW + 1.0, 0..3),
+        (ROW - 1.0, ROW, 0..2),
+        (ROW, ROW, 1..2),
+        (5.0 * ROW, 100.0 * ROW, 5..7),
+        (-50.0, 51.0, 0..1),
+        (-50.0, 1000.0, 0..7),
+        (1000.0, 100.0, 7..7),
+    ] {
+        assert_eq!(tree.in_view(top, height), rows, "{top}, {height}");
+    }
+    // Also in the middle of folding.
+    app.toggle(db(id, "a"));
+    wait(&mut app, 30);
+    let tree = app.tree(200.0);
+    let last = tree.rows.last().expect("a row");
+    assert_eq!(
+        tree.in_view(last.top, 1.0),
+        tree.rows.len() - 1..tree.rows.len()
+    );
+    assert!(Tree::default().in_view(0.0, 100.0).is_empty());
 }

@@ -11,6 +11,11 @@ pub(super) fn parent_of(node: &Node) -> Option<Node> {
     }
 }
 
+/// How much of the top of the view is covered when this row is there.
+fn covered_above(_row: &TreeRow) -> f32 {
+    0.0
+}
+
 impl App {
     pub(super) fn on_toggle(&mut self, node: Node) -> Task<Message> {
         self.toggle(node);
@@ -60,6 +65,43 @@ impl App {
                 }
             }
             Node::Table(..) => {}
+        }
+    }
+
+    pub(super) fn navigator_scrolled(&mut self, viewport: scrollable::Viewport) -> Task<Message> {
+        self.nav_view = NavView {
+            top: viewport.absolute_offset().y,
+            size: viewport.bounds().size(),
+        };
+        Task::none()
+    }
+
+    /// Scrolls the navigator so all of the selected row is in view, when the
+    /// lists that fold now are done.
+    pub fn reveal_selected(&self) -> Task<Message> {
+        let width = self.nav_view.size.width;
+        let tree = self.tree_after_folds(if width > 0.0 { width } else { f32::INFINITY });
+        let selected = self.selected.clone().map(RowKind::Node);
+        let row = tree
+            .rows
+            .iter()
+            .find(|r| Some(&r.kind) == selected.as_ref());
+        let Some(row) = row else {
+            return Task::none();
+        };
+        let top = row.top - covered_above(row);
+        ui::navigator::reveal(top, row.top + row.height, tree.height).map(move |view| {
+            let again = view.size.width != width;
+            Message::NavigatorRevealed { view, again }
+        })
+    }
+
+    pub(super) fn navigator_revealed(&mut self, view: NavView, again: bool) -> Task<Message> {
+        self.nav_view = view;
+        if again {
+            self.reveal_selected()
+        } else {
+            Task::none()
         }
     }
 

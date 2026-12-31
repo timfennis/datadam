@@ -1,6 +1,8 @@
 //! The tree of the navigator as one flat list of rows, each with its place:
 //! what is drawn, and what the arrow keys walk through.
 
+use std::ops::Range;
+
 use super::*;
 use crate::ui::anim;
 use crate::ui::navigator::error_text;
@@ -20,8 +22,12 @@ pub enum RowKind {
     Node(Node),
     Busy(&'static str),
     Note(&'static str),
-    /// All of the error; the row shows as much as fits.
-    Error(String),
+    Error {
+        /// For the tooltip.
+        all: String,
+        /// As much as fits in the row.
+        shown: String,
+    },
     Retry(ConnId),
 }
 
@@ -90,6 +96,13 @@ impl Tree {
         self.height = end;
     }
 
+    /// The rows with a part in a view from `top` on.
+    pub fn in_view(&self, top: f32, height: f32) -> Range<usize> {
+        let first = self.rows.partition_point(|r| r.top + r.shown <= top);
+        let count = self.rows[first..].partition_point(|r| r.top < top + height);
+        first..first + count
+    }
+
     /// The lines of the nodes with rows below them.
     pub fn lines(&self) -> Vec<Line> {
         let mut lines = Vec::new();
@@ -137,16 +150,24 @@ impl App {
         })
     }
 
+    /// The rows as they will be when nothing folds anymore.
+    pub(super) fn tree_after_folds(&self, width: f32) -> Tree {
+        self.build(Look {
+            width,
+            folding: false,
+        })
+    }
+
     /// The navigator's items in the order it shows them: connections, the
     /// databases of an open connection, the tables of an open database. Lines
     /// that only say something (loading, errors) are not items. A list that
     /// folds counts as done, so the keys act on where the tree is going.
     pub fn navigator_nodes(&self) -> Vec<Node> {
-        let look = Look {
-            width: f32::INFINITY,
-            folding: false,
-        };
-        let nodes = self.build(look).rows.into_iter().map(|r| r.kind);
+        let nodes = self
+            .tree_after_folds(f32::INFINITY)
+            .rows
+            .into_iter()
+            .map(|r| r.kind);
         nodes
             .filter_map(|kind| match kind {
                 RowKind::Node(node) => Some(node),
@@ -194,11 +215,12 @@ impl App {
         let busy = |tree: &mut Tree, what| tree.push(RowKind::Busy(what), depth, parent(), ROW);
         let error = |tree: &mut Tree, e: &str| {
             // No need to measure it for the rows alone.
-            let height = match look.width.is_finite() {
-                true => error_text(e, depth, look.width).1,
-                false => ROW,
+            let (shown, height) = match look.width.is_finite() {
+                true => error_text(e, depth, look.width),
+                false => (e.into(), ROW),
             };
-            tree.push(RowKind::Error(e.into()), depth, parent(), height);
+            let all = e.into();
+            tree.push(RowKind::Error { all, shown }, depth, parent(), height);
         };
         match (node, &state.status) {
             (Node::Table(..), _) | (_, ConnStatus::Disconnected) => {}

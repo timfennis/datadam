@@ -217,7 +217,7 @@ impl App {
         let Some(at) = at else {
             // Nothing (visible) selected: any key starts at the top.
             self.select(nodes[0].clone());
-            return ui::navigator::reveal_selected();
+            return self.reveal_selected();
         };
         let node = nodes[at].clone();
         let parent = parent_of(&node);
@@ -251,8 +251,7 @@ impl App {
             },
             _ => {}
         }
-        // Rows can come or go (expanding), so look where it is after the view.
-        ui::navigator::reveal_selected()
+        self.reveal_selected()
     }
 
     /// An arrow in the grid: moves the selected cell (Shift: only the focus

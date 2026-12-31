@@ -1,6 +1,8 @@
 //! Database Navigator: connections → databases → tables/views.
 //! Everything is loaded lazily when you expand a node.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::mem::discriminant;
 use std::sync::LazyLock;
 use std::time::Instant;
 
@@ -8,12 +10,13 @@ use iced::mouse::Interaction;
 use iced::widget::{
     button, column, container, mouse_area, responsive, row, rule, scrollable, space, text, tooltip,
 };
-use iced::{Alignment, Element, Fill, Font};
+use iced::{Alignment, Element, Fill, Font, Size};
 
-use crate::app::{Action, App, ConnState, ConnStatus, Load, Menu, Message, Node};
+use crate::app::{Action, App, ConnState, ConnStatus, Load, Menu, Message, NavView, Node};
 use crate::app::{ROW, RowKind, TreeRow};
 use crate::ui::anim::{self, Dot};
 use crate::ui::driver_icon::animal;
+use crate::ui::focus::scroll_to_show;
 use crate::ui::icon::{Icon, icon};
 use crate::ui::place::one_line;
 use crate::ui::row_light::row_light;
@@ -56,6 +59,9 @@ const ERROR_LINES: usize = 3;
 const ERROR_SIDE: f32 = 2.0;
 /// Below the last row.
 const BOTTOM: f32 = 10.0;
+/// Rows are drawn this far above and below the view: what the app knows of its
+/// place can be a frame old.
+const EXTRA: f32 = 10.0 * ROW;
 
 /// State shown for connections that were never opened.
 static EMPTY: LazyLock<ConnState> = LazyLock::new(ConnState::default);
@@ -94,8 +100,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     // The height of an error depends on the width.
     let tree = responsive(move |room| {
-        scrollable(container(tree(app, room.width)).padding(iced::Padding::ZERO.bottom(BOTTOM)))
+        scrollable(container(tree(app, room)).padding(iced::Padding::ZERO.bottom(BOTTOM)))
             .id(scroll_id())
+            .on_scroll(Message::NavigatorScrolled)
             .height(Fill)
             .width(Fill)
             .into()
@@ -103,9 +110,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
     column![header, progress, tree].spacing(4).into()
 }
 
-/// All rows, with the lines between the levels.
-fn tree<'a>(app: &'a App, width: f32) -> Element<'a, Message> {
-    let tree = app.tree(width);
+/// Where a view of a tree starts, limited to what the tree has: it can have
+/// become shorter since `top` was right.
+fn limit_top(top: f32, tree_height: f32, view_height: f32) -> f32 {
+    top.min(tree_height + BOTTOM - view_height).max(0.0)
+}
+
+/// The rows in view, with the lines between the levels. It is as high as all
+/// rows.
+fn tree<'a>(app: &'a App, room: Size) -> Element<'a, Message> {
+    let mut tree = app.tree(room.width);
     let lit = app.lit_level().map(RowKind::Node);
     let lines = tree.lines().into_iter().map(|line| {
         let row = &tree.rows[line.row];
@@ -120,13 +134,27 @@ fn tree<'a>(app: &'a App, width: f32) -> Element<'a, Message> {
     let lines = lines.collect();
     let height = tree.height;
     let mut tables = Tables::default();
-    let rows = tree.rows.into_iter().map(|row| RowAt {
+    let top = limit_top(app.nav_view.top, height, room.height);
+    let in_view = tree.in_view(top - EXTRA, room.height + 2.0 * EXTRA);
+    let rows = tree.rows.drain(in_view).map(|row| RowAt {
+        key: row_key(&row),
         top: row.top,
         height: row.height,
         shown: row.shown,
-        content: tree_row(app, row, width, &mut tables),
+        content: tree_row(app, row, &mut tables),
     });
     rows_at(rows.collect(), lines, height)
+}
+
+/// What makes a row the same one after the rows above it came or went.
+fn row_key(row: &TreeRow) -> u64 {
+    let mut key = DefaultHasher::new();
+    match &row.kind {
+        RowKind::Node(node) => node.hash(&mut key),
+        // There is at most one of each kind below a node.
+        other => (&row.parent, discriminant(other)).hash(&mut key),
+    }
+    key.finish()
 }
 
 /// Finds what is known of each table, in the order of the rows, without going
@@ -154,12 +182,7 @@ impl<'a> Tables<'a> {
     }
 }
 
-fn tree_row<'a>(
-    app: &'a App,
-    row: TreeRow,
-    width: f32,
-    tables: &mut Tables<'a>,
-) -> Element<'a, Message> {
+fn tree_row<'a>(app: &'a App, row: TreeRow, tables: &mut Tables<'a>) -> Element<'a, Message> {
     let x = icon_x(row.depth);
     match row.kind {
         RowKind::Node(Node::Conn(id)) => connection_row(app, id),
@@ -170,13 +193,10 @@ fn tree_row<'a>(
         }
         RowKind::Busy(what) => busy(app, x, what),
         RowKind::Note(what) => note(x, what),
-        RowKind::Error(e) => error(
-            app,
-            row.depth,
-            width,
-            e,
-            failed_at(app, row.parent.as_ref()),
-        ),
+        RowKind::Error { all, shown } => {
+            let since = failed_at(app, row.parent.as_ref());
+            error(app, x, all, shown, since)
+        }
         RowKind::Retry(id) => indent(
             x,
             button(text("Try again").size(style::size::SMALL))
@@ -422,12 +442,8 @@ fn node_row<'a>(app: &App, line: NodeRow<'a>) -> Element<'a, Message> {
 
     let selected = app.selected.as_ref() == Some(&line.node);
     let highlight = highlight(app, &line.node);
-    let mut content = container(content);
-    if selected {
-        content = content.id(selected_id());
-    }
     // The room at the left is inside, so the highlight spans the row.
-    let content = content
+    let content = container(content)
         .padding(iced::Padding {
             left: start,
             right: RIGHT,
@@ -492,21 +508,20 @@ pub(crate) fn error_text(error: &str, depth: usize, width: f32) -> (String, f32)
 /// An error line that shakes when it appears.
 fn error<'a>(
     app: &App,
-    depth: usize,
-    width: f32,
-    error: String,
+    x: f32,
+    all: String,
+    shown: String,
     since: Option<Instant>,
 ) -> Element<'a, Message> {
     let shake = app.motion.shake(since, 500);
-    let (shown, _) = error_text(&error, depth, width);
     let shown = text(shown)
         .size(style::size::SMALL)
         .style(style::error_text)
         .wrapping(text::Wrapping::WordOrGlyph);
     // The shake needs room at the left too.
-    container(explained(app, shown, error, tooltip::Position::Bottom))
+    container(explained(app, shown, all, tooltip::Position::Bottom))
         .padding(iced::Padding {
-            left: icon_x(depth) + shake,
+            left: x + shake,
             right: RIGHT - shake,
             ..iced::Padding::ZERO
         })
@@ -542,44 +557,27 @@ fn scroll_id() -> iced::widget::Id {
     iced::widget::Id::from("navigator-scroll")
 }
 
-/// The selected row, so [`reveal_selected`] can find it.
-fn selected_id() -> iced::widget::Id {
-    iced::widget::Id::from("navigator-selected")
-}
-
-/// Where a view (from `view_top`, `view_height` high) must start to show a
-/// row from `top` to `bottom`; `None` when it shows the row already.
-pub(super) fn scroll_to_show(
-    top: f32,
-    bottom: f32,
-    view_top: f32,
-    view_height: f32,
-) -> Option<f32> {
-    if top < view_top {
-        Some(top)
-    } else if bottom > view_top + view_height {
-        Some(bottom - view_height)
-    } else {
-        None
-    }
-}
-
-/// Scrolls the navigator so the selected row is in view.
-pub fn reveal_selected<T: Send + 'static>() -> iced::Task<T> {
+/// Scrolls until the part from `top` to `bottom` of a tree of `height` is in
+/// view, and says where that is.
+///
+/// The tree can still be folding: these are its places after that. iced keeps an
+/// offset below the end of what it scrolls, and goes on to it while that grows,
+/// until the user scrolls.
+pub(crate) fn reveal(top: f32, bottom: f32, height: f32) -> iced::Task<NavView> {
     use iced::advanced::widget::Operation;
-    use iced::advanced::widget::operation::{Outcome, Scrollable, scrollable};
+    use iced::advanced::widget::operation::{Outcome, Scrollable};
     use iced::widget::operation::AbsoluteOffset;
     use iced::{Rectangle, Vector};
 
-    #[derive(Default)]
     struct Reveal {
-        /// The view's height, and the content's top and scroll offset.
-        view: Option<(f32, f32, f32)>,
-        row: Option<Rectangle>,
+        top: f32,
+        bottom: f32,
+        height: f32,
+        view: Option<NavView>,
     }
 
-    impl<T: 'static> Operation<T> for Reveal {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+    impl Operation<NavView> for Reveal {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<NavView>)) {
             operate(self);
         }
 
@@ -587,59 +585,35 @@ pub fn reveal_selected<T: Send + 'static>() -> iced::Task<T> {
             &mut self,
             id: Option<&iced::widget::Id>,
             bounds: Rectangle,
-            content_bounds: Rectangle,
+            _content: Rectangle,
             translation: Vector,
-            _state: &mut dyn Scrollable,
+            state: &mut dyn Scrollable,
         ) {
-            if id == Some(&scroll_id()) {
-                self.view = Some((bounds.height, content_bounds.y, translation.y));
+            if id != Some(&scroll_id()) {
+                return;
             }
+            let end = limit_top(translation.y, self.height, bounds.height);
+            // Also when it stays: iced can still have an offset below the end
+            // from before, and would go there when a list opens.
+            let to = scroll_to_show(self.top, self.bottom, end, bounds.height);
+            let top = to.unwrap_or(translation.y);
+            state.scroll_to(AbsoluteOffset {
+                x: None,
+                y: Some(top),
+            });
+            let size = bounds.size();
+            self.view = Some(NavView { top, size });
         }
 
-        fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
-            if id == Some(&selected_id()) {
-                self.row = Some(bounds);
-            }
-        }
-
-        fn finish(&self) -> Outcome<T> {
-            let (Some((height, content_top, offset)), Some(row)) = (self.view, self.row) else {
-                return Outcome::None;
-            };
-            let top = row.y - content_top;
-            match scroll_to_show(top, top + row.height, offset, height) {
-                Some(y) => Outcome::Chain(Box::new(scrollable::scroll_to(
-                    scroll_id(),
-                    AbsoluteOffset {
-                        x: None,
-                        y: Some(y),
-                    },
-                ))),
-                None => Outcome::None,
-            }
+        fn finish(&self) -> Outcome<NavView> {
+            self.view.map_or(Outcome::None, Outcome::Some)
         }
     }
 
-    iced::advanced::widget::operate(Reveal::default())
-}
-
-#[cfg(test)]
-mod reveal_tests {
-    use super::scroll_to_show;
-
-    // A 100 px high view of the content from y = 50.
-    #[test]
-    fn a_row_in_view_needs_no_scroll() {
-        assert_eq!(scroll_to_show(60.0, 84.0, 50.0, 100.0), None);
-    }
-
-    #[test]
-    fn a_row_above_scrolls_up_to_it() {
-        assert_eq!(scroll_to_show(20.0, 44.0, 50.0, 100.0), Some(20.0));
-    }
-
-    #[test]
-    fn a_row_below_scrolls_down_until_it_fits() {
-        assert_eq!(scroll_to_show(160.0, 184.0, 50.0, 100.0), Some(84.0));
-    }
+    iced::advanced::widget::operate(Reveal {
+        top,
+        bottom,
+        height,
+        view: None,
+    })
 }

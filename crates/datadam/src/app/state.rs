@@ -92,6 +92,15 @@ pub struct GridScroll {
     pub width: f32,
 }
 
+/// What the navigator last said about its place in the tree. The view can be
+/// further by now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NavView {
+    pub top: f32,
+    /// Zero until it is known.
+    pub size: iced::Size,
+}
+
 /// Why a run gave nothing.
 pub struct Failure {
     pub sql: String,

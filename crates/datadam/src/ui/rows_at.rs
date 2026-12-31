@@ -2,7 +2,9 @@
 //! the bottom, while the list around it folds: a container would press what is
 //! in it together instead. Behind the rows are the lines between the levels.
 
-use iced::advanced::widget::{Operation, Tree};
+use std::collections::HashMap;
+
+use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget};
 use iced::advanced::{layout, mouse, overlay, renderer};
 use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
@@ -10,6 +12,9 @@ use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 use crate::ui::style;
 
 pub struct RowAt<'a, Message> {
+    /// Which row it is: with it, it keeps its state (a tooltip, the first click
+    /// of two) when other rows come or go before it.
+    pub key: u64,
     pub top: f32,
     pub height: f32,
     /// How much of the height is not cut off.
@@ -32,11 +37,13 @@ pub fn rows_at<'a, Message: 'a>(
     lines: Vec<LineAt>,
     height: f32,
 ) -> Element<'a, Message> {
+    let keys = rows.iter().map(|r| r.key).collect();
     let (places, rows) = rows
         .into_iter()
         .map(|r| (Place(r.top, r.height, r.shown), r.content))
         .unzip();
     Element::new(RowsAt {
+        keys,
         rows,
         places,
         lines,
@@ -48,11 +55,15 @@ pub fn rows_at<'a, Message: 'a>(
 struct Place(f32, f32, f32);
 
 struct RowsAt<'a, Message> {
+    keys: Vec<u64>,
     rows: Vec<Element<'a, Message>>,
     places: Vec<Place>,
     lines: Vec<LineAt>,
     height: f32,
 }
+
+/// Which rows the state in the tree is of.
+struct Keys(Vec<u64>);
 
 impl Place {
     fn is_cut(&self) -> bool {
@@ -78,11 +89,27 @@ impl Place {
 }
 
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for RowsAt<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Keys>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Keys(self.keys.clone()))
+    }
+
     fn children(&self) -> Vec<Tree> {
         self.rows.iter().map(Tree::new).collect()
     }
 
     fn diff(&self, tree: &mut Tree) {
+        let keys = tree.state.downcast_mut::<Keys>();
+        if keys.0 != self.keys {
+            let old = std::mem::replace(&mut keys.0, self.keys.clone());
+            let mut old: HashMap<_, _> = old.into_iter().zip(tree.children.drain(..)).collect();
+            let rows = self.keys.iter().zip(&self.rows);
+            let kept = rows.map(|(key, row)| old.remove(key).unwrap_or_else(|| Tree::new(row)));
+            tree.children = kept.collect();
+        }
         tree.diff_children(&self.rows);
     }
 
@@ -241,6 +268,7 @@ mod tests {
     #[test]
     fn a_click_goes_to_the_row_that_shows_there() {
         let row = |name, top, shown| RowAt {
+            key: top as u64,
             top,
             height: 24.0,
             shown,

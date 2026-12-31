@@ -130,6 +130,14 @@ pub enum Message {
     PaneResized(pane_grid::ResizeEvent),
     Toggle(Node),
     Select(Node),
+    /// The navigator scrolled, or it or the tree got another size.
+    NavigatorScrolled(scrollable::Viewport),
+    /// Where [`App::reveal_selected`] left the navigator.
+    NavigatorRevealed {
+        view: NavView,
+        /// It has another width than was thought, so the row can be elsewhere.
+        again: bool,
+    },
     Editor(TabId, text_editor::Action),
     /// Undo (or redo) the last edit in a tab's SQL editor.
     UndoEdit {

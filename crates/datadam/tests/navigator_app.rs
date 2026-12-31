@@ -4,14 +4,16 @@ mod window;
 
 use std::time::Duration;
 
-use datadam::app::{App, ConnStatus, Message, Node};
+use datadam::app::{Action, App, ConnStatus, Menu, Message, Node};
 use datadam::ui::icon::Icon;
 use datadam::ui::navigator::status_tip;
 use datadam::ui::style;
 use datadam::worker::Response;
 use datadam_core::domain::{ConnId, ConnectionConfig, ConnectionMode, DriverKind};
 use datadam_core::domain::{ServerInfo, TableInfo, TableKind};
+use iced::keyboard::key::Named;
 use iced::{Color, Event, Point, Rectangle, Theme, mouse};
+use iced_test::futures::futures::executor::block_on;
 use iced_test::selector::Candidate;
 use window::Window;
 
@@ -521,4 +523,456 @@ fn the_line_of_the_selected_level_is_brighter() {
             assert!(near(seen, look(lit[0])), "{theme}, {node:?}: {seen:?}");
         }
     }
+}
+
+fn table(i: usize) -> String {
+    format!("table_{i:04}")
+}
+
+/// The connection "Shop" with a database "orders" of `count` tables, all open.
+fn many_tables(count: usize, size: (f32, f32)) -> (Window, ConnId) {
+    let (mut app, id) = connected("Shop", ConnectionMode::Normal);
+    let _ = app.update(Message::Toggle(Node::Conn(id)));
+    load_databases(&mut app, id, &["orders"]);
+    let _ = app.update(Message::Toggle(database(id, "orders")));
+    load_many(&mut app, id, "orders", count);
+    let mut window = Window::new(app, size);
+    settle(&mut window);
+    (window, id)
+}
+
+fn load_many(app: &mut App, id: ConnId, database: &str, count: usize) {
+    let names: Vec<_> = (0..count).map(table).collect();
+    let tables: Vec<_> = names.iter().map(|n| (&**n, TableKind::Table)).collect();
+    load_these(app, id, database, &tables);
+}
+
+/// The next frame. As the real window, it goes on until nothing is told anymore.
+fn settle(window: &mut Window) {
+    for _ in 0..3 {
+        let told = window.sent.len();
+        window.redraw();
+        if window.sent.len() == told {
+            return;
+        }
+    }
+    panic!("it goes on: {:?}", window.sent.last());
+}
+
+fn wheel(window: &mut Window, y: f32) {
+    window.move_to(Point::new(100.0, 300.0));
+    // Without a frame in between.
+    let delta = mouse::ScrollDelta::Pixels { x: 0.0, y: -y };
+    window.send(vec![Event::Mouse(mouse::Event::WheelScrolled { delta })]);
+}
+
+/// Where the tree is in the window.
+fn tree_area(window: &Window) -> Rectangle {
+    let layout = window.app.panes.layout();
+    let size = window.size;
+    let regions = layout.pane_regions(3.0, 0.0, size);
+    let pane = *regions.values().find(|r| r.x == 0.0).expect("a pane");
+    let header = window.bounds("Database Navigator").expect("the header");
+    // Half the first row above its middle.
+    let top = header.y + 31.8;
+    Rectangle {
+        y: top,
+        height: size.height - 6.0 - top,
+        ..pane
+    }
+}
+
+/// The middles of the names in view, checked to follow each other from the top
+/// of the view to the bottom.
+fn check_filled(window: &mut Window, what: &str) {
+    let area = tree_area(window);
+    let mut names = window.select(move |candidate: Candidate<'_>| match candidate {
+        Candidate::Text {
+            content,
+            visible_bounds: Some(seen),
+            ..
+        } if seen.x < 80.0 && area.contains(seen.center()) && content != "Database Navigator" => {
+            Some(seen)
+        }
+        _ => None,
+    });
+    names.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut last = area.y;
+    for name in names {
+        let at = name.center_y();
+        assert!(at - last < 30.0, "{what}: nothing from {last} to {at}");
+        last = at;
+    }
+    let end = area.y + area.height;
+    assert!(end - last < 36.0, "{what}: nothing from {last} to {end}");
+}
+
+fn drawn(window: &Window) -> usize {
+    let texts = window.texts();
+    texts.iter().filter(|t| t.starts_with("table_")).count()
+}
+
+#[test]
+fn only_the_rows_in_view_are_drawn() {
+    let (mut window, _) = many_tables(5000, SIZE);
+    for y in [0.0, 1000.0, 50_000.0, 500_000.0] {
+        wheel(&mut window, y);
+        let count = drawn(&window);
+        assert!(count > 25 && count < 100, "{y}: {count}");
+        check_filled(&mut window, &format!("{y}"));
+    }
+}
+
+#[test]
+fn the_wheel_reaches_the_last_table() {
+    let (mut window, _) = many_tables(5000, SIZE);
+    assert!(window.visible(&table(4999)).is_none());
+    for _ in 0..13 {
+        wheel(&mut window, 10_000.0);
+        settle(&mut window);
+        check_filled(&mut window, "scrolling");
+    }
+    let last = window.visible(&table(4999)).expect("the last table");
+    let area = tree_area(&window);
+    assert!(area.y + area.height - last.center_y() < 30.0, "{last:?}");
+    for _ in 0..13 {
+        wheel(&mut window, -10_000.0);
+    }
+    assert!(window.visible("Shop").is_some());
+}
+
+/// The lines of nodes that are far out of view.
+#[test]
+fn the_lines_are_there_after_scrolling() {
+    let (mut window, _) = many_tables(5000, SIZE);
+    let icon_x = icon(&mut window, Icon::MySql).x;
+    wheel(&mut window, 60_000.0);
+    settle(&mut window);
+    let theme = Theme::Light;
+    let color = style::level_line(&theme, false);
+    let under = theme.palette().background;
+    let line = datadam::ui::anim::mix(under, Color { a: 1.0, ..color }, color.a);
+    window.move_to(Point::new(700.0, 300.0));
+    let pixels = window.pixels(&theme, 1.0);
+    let area = tree_area(&window);
+    for x in [icon_x - 10.0, icon_x + 2.0] {
+        for y in [area.y + 5.0, area.center_y(), area.y + area.height - 14.0] {
+            let seen = pixels.at(x as usize, y as usize);
+            assert!(near(seen, line) || x > icon_x, "{x}, {y}: {seen:?}");
+            assert!(!near(seen, under), "{x}, {y}: {seen:?}");
+        }
+    }
+}
+
+/// The app can know an older place or size than the window has.
+#[test]
+fn the_panel_is_never_empty_when_the_app_is_behind() {
+    let (mut window, _) = many_tables(5000, SMALLEST);
+    // Before it was told anything.
+    window.app.nav_view = Default::default();
+    check_filled(&mut window, "at the start");
+    wheel(&mut window, 60_000.0);
+    settle(&mut window);
+    let known = window.app.nav_view;
+    for by in [-200.0, 200.0] {
+        window.app.nav_view.top = known.top + by;
+        check_filled(&mut window, &format!("{by} behind"));
+    }
+    window.app.nav_view = known;
+    window.size.height = 1600.0;
+    check_filled(&mut window, "a higher window");
+    settle(&mut window);
+    wheel(&mut window, 500_000.0);
+    settle(&mut window);
+    window.app.nav_view.top = 1e9;
+    check_filled(&mut window, "below the end");
+}
+
+fn press(window: &mut Window, key: Named) {
+    block_on(window.update(Message::NavKey { key, shift: false }));
+}
+
+/// Whether all of the row with this name is in view.
+fn row_in_view(window: &mut Window, name: &str) -> bool {
+    let area = tree_area(window);
+    let Some(name) = window.visible(name) else {
+        return false;
+    };
+    let (top, bottom) = (name.center_y() - 12.0, name.center_y() + 12.0);
+    top > area.y - 1.0 && bottom < area.y + area.height + 1.0
+}
+
+#[test]
+fn arrow_keys_keep_the_selection_in_view() {
+    let (mut window, id) = many_tables(200, SMALLEST);
+    let _ = window.app.update(Message::Select(database(id, "orders")));
+    let down = (0..200).map(|i| (Named::ArrowDown, table(i)));
+    let up = (0..199).rev().map(|i| (Named::ArrowUp, table(i)));
+    let top = [(Named::ArrowUp, "orders"), (Named::ArrowUp, "Shop")];
+    let top = top.map(|(key, name)| (key, name.to_string()));
+    for (key, name) in down.chain(up).chain(top) {
+        press(&mut window, key);
+        assert!(row_in_view(&mut window, &name), "{key:?}: {name}");
+    }
+    // Also when the user scrolled far away from it.
+    wheel(&mut window, 100_000.0);
+    settle(&mut window);
+    press(&mut window, Named::ArrowDown);
+    assert!(row_in_view(&mut window, "orders"));
+    assert!(drawn(&window) < 100);
+}
+
+/// A connection with 30 databases, of which "db_10" has 200 tables. It is
+/// closed, selected, and the last one in view. The app moves.
+fn database_at_the_bottom() -> (Window, Node) {
+    let (mut app, id) = connected("Shop", ConnectionMode::Normal);
+    let _ = app.update(Message::Toggle(Node::Conn(id)));
+    let names: Vec<_> = (0..30).map(|i| format!("db_{i:02}")).collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    load_databases(&mut app, id, &names);
+    load_many(&mut app, id, "db_10", 200);
+    let node = database(id, "db_10");
+    let _ = app.update(Message::Select(node.clone()));
+    let mut window = Window::new(app, SMALLEST);
+    let area = tree_area(&window);
+    window.size.height -= area.height - 12.0 * 24.0;
+    settle(&mut window);
+    assert!(row_in_view(&mut window, "db_10"));
+    assert!(!row_in_view(&mut window, "db_11"));
+    window.app.motion.enabled = true;
+    (window, node)
+}
+
+/// Puts off the fold of `node` that started, so it is not done before the test
+/// is, on a slow computer. [`fold`] does it.
+fn hold(window: &mut Window, node: &Node) {
+    let fold = window.app.folds.get_mut(node).expect("it folds");
+    fold.at += Duration::from_secs(60);
+}
+
+/// Frames of a fold of `node`, up to its end.
+fn fold(window: &mut Window, node: &Node, from: u64) {
+    for ms in (from..200).step_by(20) {
+        after(window, node, ms);
+        settle(window);
+        check_filled(window, &format!("after {ms} ms"));
+    }
+    window.app.folds.remove(node);
+}
+
+#[test]
+fn a_key_while_a_list_folds_open_ends_with_its_row_in_view() {
+    for presses in [1, 5, 100] {
+        let (mut window, node) = database_at_the_bottom();
+        press(&mut window, Named::ArrowRight);
+        hold(&mut window, &node);
+        after(&mut window, &node, 10);
+        settle(&mut window);
+        for _ in 0..presses {
+            press(&mut window, Named::ArrowDown);
+        }
+        fold(&mut window, &node, 20);
+        let name = table(presses - 1);
+        assert!(row_in_view(&mut window, &name), "{presses}");
+        // And back, over all of it.
+        for _ in 0..presses {
+            press(&mut window, Named::ArrowUp);
+        }
+        assert!(row_in_view(&mut window, "db_10"), "{presses}");
+    }
+}
+
+#[test]
+fn a_key_while_a_list_folds_closed_ends_with_its_row_in_view() {
+    let (mut window, node) = database_at_the_bottom();
+    press(&mut window, Named::ArrowRight);
+    fold(&mut window, &node, 0);
+    // To the last database, below the tables, and back to the open one.
+    for _ in 0..219 {
+        press(&mut window, Named::ArrowDown);
+    }
+    assert!(row_in_view(&mut window, "db_29"));
+    let _ = window.app.update(Message::Toggle(node.clone()));
+    hold(&mut window, &node);
+    after(&mut window, &node, 10);
+    settle(&mut window);
+    for _ in 0..12 {
+        press(&mut window, Named::ArrowDown);
+    }
+    fold(&mut window, &node, 20);
+    assert_eq!(window.app.selected, Some(sibling(&node, "db_22")));
+    assert!(row_in_view(&mut window, "db_22"));
+}
+
+fn sibling(node: &Node, name: &str) -> Node {
+    match node {
+        Node::Db(id, _) => database(*id, name),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// iced remembers how far a longer tree was scrolled, and would go back there.
+#[test]
+fn a_database_that_opens_again_with_a_key_stays_in_view() {
+    let (mut window, node) = database_at_the_bottom();
+    // It is in view when the closed tree is scrolled to its end.
+    let node = sibling(&node, "db_25");
+    let Node::Db(id, name) = node.clone() else {
+        unreachable!();
+    };
+    load_many(&mut window.app, id, &name, 200);
+    let toggle = |window: &mut Window| {
+        let _ = window.app.update(Message::Toggle(node.clone()));
+        fold(window, &node, 0);
+    };
+    toggle(&mut window);
+    wheel(&mut window, 100_000.0);
+    settle(&mut window);
+    toggle(&mut window);
+    assert!(row_in_view(&mut window, "db_25"));
+    press(&mut window, Named::ArrowRight);
+    fold(&mut window, &node, 0);
+    assert!(row_in_view(&mut window, "db_25"));
+}
+
+#[test]
+fn a_user_who_scrolls_away_during_a_fold_stays_there() {
+    let (mut window, node) = database_at_the_bottom();
+    press(&mut window, Named::ArrowRight);
+    hold(&mut window, &node);
+    after(&mut window, &node, 10);
+    settle(&mut window);
+    press(&mut window, Named::ArrowDown);
+    settle(&mut window);
+    wheel(&mut window, -1000.0);
+    settle(&mut window);
+    fold(&mut window, &node, 20);
+    assert_eq!(window.app.nav_view.top, 0.0);
+    assert!(row_in_view(&mut window, "Shop"));
+}
+
+/// An error above it is higher than a row, and nobody told the app how wide
+/// the navigator is as long as everything fits.
+#[test]
+fn a_row_below_a_long_error_is_revealed_before_the_app_knows_the_width() {
+    let mut app = app();
+    let failed = add(&mut app, "Broken", ConnectionMode::Normal);
+    let error = "no route to the server ".repeat(20);
+    app.conns.entry(failed).or_default().status = ConnStatus::Failed(error);
+    app.expanded.insert(Node::Conn(failed));
+    let id = add(&mut app, "Shop", ConnectionMode::Normal);
+    let _ = app.update(Message::Worker(Response::Connected(id, Ok(info()))));
+    app.toasts.clear();
+    load_databases(&mut app, id, &["orders"]);
+    load_many(&mut app, id, "orders", 200);
+    let _ = app.update(Message::Select(Node::Conn(id)));
+    let mut window = Window::new(app, SMALLEST);
+    settle(&mut window);
+    assert_eq!(window.app.nav_view, Default::default());
+    for key in [Named::ArrowRight, Named::ArrowDown, Named::ArrowRight] {
+        press(&mut window, key);
+    }
+    for _ in 0..100 {
+        let _ = window.app.update(Message::NavKey {
+            key: Named::ArrowDown,
+            shift: false,
+        });
+    }
+    // Only the last one is done, as if there was no time for the others.
+    window.app.nav_view = Default::default();
+    press(&mut window, Named::ArrowDown);
+    assert!(row_in_view(&mut window, &table(100)));
+}
+
+#[test]
+fn a_shorter_list_never_leaves_the_panel_empty() {
+    let (mut window, id) = many_tables(5000, SIZE);
+    wheel(&mut window, 500_000.0);
+    settle(&mut window);
+    assert!(window.visible("Shop").is_none());
+    // At once, before the next frame.
+    let _ = window.app.update(Message::Do(Action::RefreshDatabases(id)));
+    assert!(row_in_view(&mut window, "Shop"));
+    assert!(row_in_view(&mut window, "Loading databases…"));
+    settle(&mut window);
+    load_databases(&mut window.app, id, &["orders"]);
+    load_many(&mut window.app, id, "orders", 5000);
+    check_filled(&mut window, "loaded again");
+    settle(&mut window);
+    wheel(&mut window, 500_000.0);
+    settle(&mut window);
+    check_filled(&mut window, "at the end again");
+    let _ = window.app.update(Message::Do(Action::Disconnect(id)));
+    assert!(row_in_view(&mut window, "Shop"));
+}
+
+/// Another row can be at the same place among those that are drawn, for a double
+/// click too.
+#[test]
+fn rows_work_as_always_after_scrolling() {
+    let (mut window, id) = many_tables(5000, SIZE);
+    wheel(&mut window, 60_000.0);
+    settle(&mut window);
+    let name = table(2510);
+    let at = window.visible(&name).expect("the table").center();
+    window.click_at(at);
+    let node = Node::Table(id, "orders".into(), name.clone());
+    assert_eq!(window.app.selected, Some(node));
+    // The app hears of the place of the view between the clicks.
+    window.app.nav_view.top -= 100.0;
+    window.redraw();
+    window.click_at(at);
+    let opened = window.sent.iter().filter_map(|m| match m {
+        Message::Do(Action::OpenData { table, .. }) => Some(table.clone()),
+        _ => None,
+    });
+    assert_eq!(opened.collect::<Vec<_>>(), [name]);
+    // A click on another row is not the second one of a double click.
+    window.sent.clear();
+    window.click_at(at);
+    wheel(&mut window, 24.0);
+    settle(&mut window);
+    window.click_at(at);
+    let opens = |m: &Message| matches!(m, Message::Do(Action::OpenData { .. }));
+    assert!(!window.sent[1..].iter().any(opens));
+
+    window.send(vec![
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)),
+    ]);
+    let menu = window.app.menu.as_ref().map(|m| m.menu.clone());
+    assert_eq!(menu, Some(Menu::Table(id, "orders".into(), table(2511))));
+}
+
+#[test]
+fn a_tooltip_goes_with_its_row() {
+    let (mut app, id) = connected("Shop", ConnectionMode::Normal);
+    let _ = app.update(Message::Toggle(Node::Conn(id)));
+    load_databases(&mut app, id, &["orders"]);
+    let _ = app.update(Message::Toggle(database(id, "orders")));
+    let mut names: Vec<_> = (0..500).map(table).collect();
+    names[250] = "a table with a name that is far too long for the navigator, really".into();
+    let tables: Vec<_> = names.iter().map(|n| (&**n, TableKind::Table)).collect();
+    load_these(&mut app, id, "orders", &tables);
+    let mut window = Window::new(app, SMALLEST);
+    settle(&mut window);
+    wheel(&mut window, 242.0 * 24.0);
+    settle(&mut window);
+    let next = window.visible(&table(251)).expect("the one below it");
+    let at = Rectangle {
+        y: next.y - 24.0,
+        ..next
+    };
+    let beside = Rectangle::new(
+        Point::new(navigator_width(&window), at.y - 4.0),
+        (60.0, 30.0).into(),
+    );
+    assert!(has_tooltip(&mut window, at, beside));
+    // The mouse stays, and another row comes under it.
+    let with = window.pixels(&Theme::Light, 1.0).part(beside);
+    let delta = mouse::ScrollDelta::Pixels { x: 0.0, y: -480.0 };
+    window.send(vec![Event::Mouse(mouse::Event::WheelScrolled { delta })]);
+    settle(&mut window);
+    assert!(window.pixels(&Theme::Light, 1.0).part(beside) != with);
+    assert!(!has_tooltip(&mut window, at, beside));
 }
