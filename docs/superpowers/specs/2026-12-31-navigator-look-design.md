@@ -1,6 +1,6 @@
 # Navigator look
 
-Status: waiting for approval, 2026-12-31.
+Status: approved 2026-12-31.
 
 ## Why
 
