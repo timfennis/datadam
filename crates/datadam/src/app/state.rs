@@ -32,9 +32,10 @@ pub struct ConnState {
     pub tables: HashMap<String, Load<Vec<TableInfo>>>,
     /// When `status` last changed (drives the "ping" on the status dot).
     pub since: Option<Instant>,
-    /// When the database list arrived, and each table list (fade-in).
-    pub databases_loaded: Option<Instant>,
-    pub tables_loaded: HashMap<String, Instant>,
+    /// When loading the databases failed, and the tables of each: such an
+    /// error shakes.
+    pub databases_failed: Option<Instant>,
+    pub tables_failed: HashMap<String, Instant>,
     /// Foreign keys per database, loaded when a result needs them.
     pub fks: FkCache,
     /// The names of tables and columns, for the suggestions in SQL editors.

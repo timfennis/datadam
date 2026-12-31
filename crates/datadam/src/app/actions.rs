@@ -24,7 +24,7 @@ impl App {
                 }
             }
             Action::Connect(id) => {
-                self.expanded.insert(Node::Conn(id));
+                self.set_open(&Node::Conn(id), true);
                 self.start_connect(id);
             }
             Action::Disconnect(id) => {

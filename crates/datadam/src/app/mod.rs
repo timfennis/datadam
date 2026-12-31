@@ -7,7 +7,7 @@
 //! - `state`, `message`: the types the UI works with
 //! - `shell`: view, subscriptions, toasts, log, menus, clipboard, quitting
 //! - `keys`: panes, arrow keys and shortcuts
-//! - `navigator`: the tree on the left
+//! - `navigator`: the tree on the left; `tree`: its rows and their places
 //! - `connections`: connecting, passwords, the connection dialog
 //! - `connector`: the adapter that fits a connection's type
 //! - `query`: the SQL editor; `edit_history`: undo and redo in it; `data`: the data viewer and row edits;
@@ -90,6 +90,7 @@ mod shell;
 mod state;
 mod structure;
 mod transactions;
+mod tree;
 pub mod updates;
 
 use grid::{TakeAt, reset_grid_scroll, scroll_grid_to_top};
@@ -109,6 +110,7 @@ pub use message::*;
 pub use query::{Again, NotAgain};
 pub use row_graph::{RelationsMessage, RelationsTab, Spot};
 pub use state::*;
+pub use tree::{Fold, Line, ROW, RowKind, Tree, TreeRow};
 
 pub const DEFAULT_DATA_LIMIT: usize = 200;
 
@@ -195,8 +197,8 @@ pub struct App {
     animate_until: Instant,
     pub toasts: Vec<Toast>,
     next_toast_id: u64,
-    /// When each tree node was last opened or closed (arrow rotation).
-    pub toggled: HashMap<Node, Instant>,
+    /// The nodes of the tree that open or close now, or just did.
+    pub folds: HashMap<Node, Fold>,
     pub selected_at: Option<Instant>,
     pub dialog_opened: Option<Instant>,
     pub copied: Option<(CopyTarget, Instant)>,
@@ -316,7 +318,7 @@ impl App {
             animate_until: Instant::now(),
             toasts: Vec::new(),
             next_toast_id: 1,
-            toggled: HashMap::new(),
+            folds: HashMap::new(),
             selected_at: None,
             dialog_opened: None,
             copied: None,

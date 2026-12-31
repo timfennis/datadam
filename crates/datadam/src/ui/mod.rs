@@ -24,6 +24,7 @@ pub mod results;
 pub mod row_editor;
 pub mod row_graph;
 pub mod row_light;
+pub mod rows_at;
 pub mod scroll_at;
 pub mod sort_icon;
 pub mod style;
@@ -1170,7 +1171,7 @@ fn submenu_entry<'a>(
         menu: menu.clone(),
         focus,
     };
-    let arrow = anim::arrow(false, None, anim::Motion::new(false));
+    let arrow = anim::arrow(0.0);
     let label = row![label, space().width(Fill), arrow].align_y(Alignment::Center);
     let entry = menu_button(label.into())
         .style(move |theme, status| {

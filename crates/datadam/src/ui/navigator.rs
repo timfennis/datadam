@@ -11,18 +11,19 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Font};
 
 use crate::app::{Action, App, ConnState, ConnStatus, Load, Menu, Message, Node};
+use crate::app::{ROW, RowKind, TreeRow};
 use crate::ui::anim::{self, Dot};
 use crate::ui::driver_icon::animal;
 use crate::ui::icon::{Icon, icon};
 use crate::ui::place::one_line;
 use crate::ui::row_light::row_light;
+use crate::ui::rows_at::{LineAt, RowAt, rows_at};
 use crate::ui::style;
-use crate::ui::text_width::{shorten, shorten_middle};
+use crate::ui::text_width::{measure, shorten, shorten_lines, shorten_middle};
 use datadam_core::domain::{ConnId, ConnectionMode, DriverKind};
 use datadam_core::domain::{TableInfo, TableKind};
 
 const INDENT: f32 = 12.0;
-const ROW_HEIGHT: f32 = 24.0;
 const ARROW: f32 = 12.0;
 const GAP: f32 = 4.0;
 /// Between the icon of a row and its name.
@@ -39,15 +40,22 @@ const CONNECTION_X: f32 = LEFT + ARROW + GAP;
 const DATABASE_X: f32 = CONNECTION_X + INDENT;
 const TABLE_X: f32 = DATABASE_X + 8.0;
 
+/// The same by the depth of a row.
+fn icon_x(depth: usize) -> f32 {
+    [CONNECTION_X, DATABASE_X, TABLE_X][depth.min(2)]
+}
+
 /// The icons other than those of the connections.
 const ICON: f32 = 14.0;
 /// A server that says something else than a number as its version does not
 /// get more room than this.
 const VERSION_WIDTH: f32 = 80.0;
-/// Delay between rows when a freshly loaded list fades in.
-const STAGGER_MS: u64 = 18;
-/// After this many rows the rest of the list appears at once.
-const STAGGER_ROWS: usize = 25;
+/// An error has no more lines than this; the tooltip has all of it.
+const ERROR_LINES: usize = 3;
+/// Above and below an error.
+const ERROR_SIDE: f32 = 2.0;
+/// Below the last row.
+const BOTTOM: f32 = 10.0;
 
 /// State shown for connections that were never opened.
 static EMPTY: LazyLock<ConnState> = LazyLock::new(ConnState::default);
@@ -84,44 +92,127 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into();
     }
 
-    let mut tree = column![];
-    for cfg in &app.config.connections {
-        let state = app.conns.get(&cfg.id).unwrap_or(&EMPTY);
-        tree = tree.extend(connection_rows(
-            app,
-            cfg.id,
-            cfg.display_name(),
-            cfg.driver,
-            state,
-        ));
-    }
-
-    column![
-        header,
-        progress,
-        scrollable(tree.padding(iced::Padding::ZERO.bottom(10)))
+    // The height of an error depends on the width.
+    let tree = responsive(move |room| {
+        scrollable(container(tree(app, room.width)).padding(iced::Padding::ZERO.bottom(BOTTOM)))
             .id(scroll_id())
             .height(Fill)
-            .width(Fill),
-    ]
-    .spacing(4)
-    .into()
+            .width(Fill)
+            .into()
+    });
+    column![header, progress, tree].spacing(4).into()
 }
 
-fn connection_rows<'a>(
+/// All rows, with the lines between the levels.
+fn tree<'a>(app: &'a App, width: f32) -> Element<'a, Message> {
+    let tree = app.tree(width);
+    let lit = app.lit_level().map(RowKind::Node);
+    let lines = tree.lines().into_iter().map(|line| {
+        let row = &tree.rows[line.row];
+        LineAt {
+            // Under the middle of the arrow.
+            x: icon_x(row.depth) - GAP - ARROW / 2.0,
+            top: line.top,
+            height: line.height,
+            lit: lit.as_ref() == Some(&row.kind),
+        }
+    });
+    let lines = lines.collect();
+    let height = tree.height;
+    let mut tables = Tables::default();
+    let rows = tree.rows.into_iter().map(|row| RowAt {
+        top: row.top,
+        height: row.height,
+        shown: row.shown,
+        content: tree_row(app, row, width, &mut tables),
+    });
+    rows_at(rows.collect(), lines, height)
+}
+
+/// Finds what is known of each table, in the order of the rows, without going
+/// through the whole list for each.
+#[derive(Default)]
+struct Tables<'a> {
+    of: Option<Node>,
+    left: std::slice::Iter<'a, TableInfo>,
+}
+
+impl<'a> Tables<'a> {
+    fn find(&mut self, app: &'a App, database: &Option<Node>, name: &str) -> Option<&'a TableInfo> {
+        if self.of != *database {
+            self.of = database.clone();
+            let list = match database {
+                Some(Node::Db(conn, db)) => app.conns.get(conn).and_then(|s| s.tables.get(db)),
+                _ => None,
+            };
+            self.left = match list {
+                Some(Load::Ready(tables)) => tables.iter(),
+                _ => [].iter(),
+            };
+        }
+        self.left.find(|t| t.name == name)
+    }
+}
+
+fn tree_row<'a>(
     app: &'a App,
-    id: ConnId,
-    name: String,
-    driver: DriverKind,
-    state: &'a ConnState,
-) -> Vec<Element<'a, Message>> {
+    row: TreeRow,
+    width: f32,
+    tables: &mut Tables<'a>,
+) -> Element<'a, Message> {
+    let x = icon_x(row.depth);
+    match row.kind {
+        RowKind::Node(Node::Conn(id)) => connection_row(app, id),
+        RowKind::Node(Node::Db(conn, db)) => database_row(app, conn, db),
+        RowKind::Node(Node::Table(conn, db, name)) => {
+            let known = tables.find(app, &row.parent, &name);
+            table_row(app, conn, db, name, known)
+        }
+        RowKind::Busy(what) => busy(app, x, what),
+        RowKind::Note(what) => note(x, what),
+        RowKind::Error(e) => error(
+            app,
+            row.depth,
+            width,
+            e,
+            failed_at(app, row.parent.as_ref()),
+        ),
+        RowKind::Retry(id) => indent(
+            x,
+            button(text("Try again").size(style::size::SMALL))
+                .style(style::secondary)
+                .on_press(Message::Do(Action::Connect(id))),
+        ),
+    }
+}
+
+/// When the error below a node came.
+fn failed_at(app: &App, node: Option<&Node>) -> Option<Instant> {
+    match node? {
+        Node::Conn(id) => {
+            let state = app.conns.get(id)?;
+            match state.status {
+                ConnStatus::Failed(_) => state.since,
+                _ => state.databases_failed,
+            }
+        }
+        Node::Db(id, db) => app.conns.get(id)?.tables_failed.get(db).copied(),
+        Node::Table(..) => None,
+    }
+}
+
+fn connection_row(app: &App, id: ConnId) -> Element<'_, Message> {
+    let Some(config) = app.config.get(id) else {
+        return space().into();
+    };
+    let (name, driver) = (config.display_name(), config.driver);
+    let state = app.conns.get(&id).unwrap_or(&EMPTY);
     let node = Node::Conn(id);
-    let open = app.expanded.contains(&node);
     let dot = match &state.status {
-        ConnStatus::Disconnected => Dot::Disconnected,
-        ConnStatus::Connecting => Dot::Connecting,
-        ConnStatus::Connected(_) => Dot::Connected,
-        ConnStatus::Failed(_) => Dot::Failed,
+        ConnStatus::Disconnected => None,
+        ConnStatus::Connecting => Some(Dot::Connecting),
+        ConnStatus::Connected(_) => Some(Dot::Connected),
+        ConnStatus::Failed(_) => Some(Dot::Failed),
     };
     let behind = style::behind_row(highlight(app, &node));
     let badge = explained(
@@ -159,39 +250,18 @@ fn connection_rows<'a>(
         ));
     }
 
-    let mut rows = vec![tree_row(
+    node_row(
         app,
-        TreeRow {
+        NodeRow {
             node: node.clone(),
             icon_x: CONNECTION_X,
-            open: Some(open),
+            arrow: true,
             label: label.spacing(NAME_GAP).align_y(Alignment::Center).into(),
             on_press: Message::Toggle(node),
             on_double_click: None,
             menu: Menu::Conn(id),
-            shown: 1.0,
         },
-    )];
-    if !open {
-        return rows;
-    }
-
-    match &state.status {
-        ConnStatus::Disconnected => {}
-        ConnStatus::Connecting => rows.push(busy(app, DATABASE_X, "Connecting…")),
-        ConnStatus::Failed(e) => {
-            rows.push(error(app, DATABASE_X, e, state.since));
-            rows.push(indent(
-                DATABASE_X,
-                button(text("Try again").size(style::size::SMALL))
-                    .style(style::secondary)
-                    .on_press(Message::Do(Action::Connect(id)))
-                    .into(),
-            ));
-        }
-        ConnStatus::Connected(_) => rows.extend(database_rows(app, id, state)),
-    }
-    rows
+    )
 }
 
 /// What the tooltip of the icon says, so the status does not depend on colour.
@@ -205,121 +275,78 @@ pub fn status_tip(driver: DriverKind, status: &ConnStatus) -> String {
     }
 }
 
-fn database_rows<'a>(
-    app: &'a App,
-    conn: ConnId,
-    state: &'a ConnState,
-) -> Vec<Element<'a, Message>> {
-    let dbs = match &state.databases {
-        Load::Idle | Load::Loading => return vec![busy(app, DATABASE_X, "Loading databases…")],
-        Load::Failed(e) => return vec![error(app, DATABASE_X, e, state.databases_loaded)],
-        Load::Ready(dbs) => dbs,
+fn database_row(app: &App, conn: ConnId, db: String) -> Element<'_, Message> {
+    let count = match app.conns.get(&conn).and_then(|s| s.tables.get(&db)) {
+        Some(Load::Ready(tables)) => Some(aside(tables.len().to_string())),
+        _ => None,
     };
-    let mut rows = Vec::new();
-    for (i, db) in dbs.iter().enumerate() {
-        let node = Node::Db(conn, db.clone());
-        let open = app.expanded.contains(&node);
-        let shown = appears(app, state.databases_loaded, i);
-        let count = match state.tables.get(db) {
-            Some(Load::Ready(tables)) => Some(aside(tables.len().to_string())),
-            _ => None,
-        };
-        let icon = Some((Icon::Database, shown));
-        let label = row![name_of(app, icon, db, style::SANS, String::new())].push(count);
-        rows.push(tree_row(
-            app,
-            TreeRow {
-                node: node.clone(),
-                icon_x: DATABASE_X,
-                open: Some(open),
-                label: label.spacing(NAME_GAP).align_y(Alignment::Center).into(),
-                on_press: Message::Toggle(node),
-                on_double_click: None,
-                menu: Menu::Db(conn, db.clone()),
-                shown,
-            },
-        ));
-        if open {
-            rows.extend(table_rows(app, conn, db, state));
-        }
-    }
-    rows
-}
-
-fn table_rows<'a>(
-    app: &'a App,
-    conn: ConnId,
-    db: &'a str,
-    state: &'a ConnState,
-) -> Vec<Element<'a, Message>> {
-    let loaded = state.tables_loaded.get(db).copied();
-    match state.tables.get(db) {
-        None | Some(Load::Idle) | Some(Load::Loading) => {
-            vec![busy(app, TABLE_X, "Loading tables…")]
-        }
-        Some(Load::Failed(e)) => vec![error(app, TABLE_X, e, loaded)],
-        Some(Load::Ready(list)) if list.is_empty() => vec![note(TABLE_X, "(no tables)")],
-        Some(Load::Ready(list)) => list
-            .iter()
-            .enumerate()
-            .map(|(i, t)| table_row(app, conn, db, t, loaded, i))
-            .collect(),
-    }
+    let icon = Some(Icon::Database);
+    let label = row![name_of(app, icon, &db, style::SANS, String::new())].push(count);
+    let node = Node::Db(conn, db.clone());
+    node_row(
+        app,
+        NodeRow {
+            node: node.clone(),
+            icon_x: DATABASE_X,
+            arrow: true,
+            label: label.spacing(NAME_GAP).align_y(Alignment::Center).into(),
+            on_press: Message::Toggle(node),
+            on_double_click: None,
+            menu: Menu::Db(conn, db),
+        },
+    )
 }
 
 fn table_row<'a>(
     app: &'a App,
     conn: ConnId,
-    db: &str,
-    t: &'a TableInfo,
-    loaded: Option<Instant>,
-    index: usize,
+    db: String,
+    name: String,
+    known: Option<&'a TableInfo>,
 ) -> Element<'a, Message> {
-    let icon = match t.kind {
-        TableKind::Table => Icon::Table,
-        TableKind::View | TableKind::SystemView => Icon::View,
+    let icon = match known.map(|t| &t.kind) {
+        Some(TableKind::View | TableKind::SystemView) => Icon::View,
+        Some(TableKind::Table) | None => Icon::Table,
     };
-    let shown = appears(app, loaded, index);
     let mut tip_text = String::new();
-    if let Some(engine) = &t.engine {
+    if let Some(engine) = known.and_then(|t| t.engine.as_ref()) {
         tip_text.push_str(&format!("Engine: {engine}\n"));
     }
-    if let Some(rows) = t.rows_estimate {
+    if let Some(rows) = known.and_then(|t| t.rows_estimate) {
         tip_text.push_str(&format!("± {rows} rows\n"));
     }
-    if !t.comment.is_empty() {
+    if let Some(t) = known {
         tip_text.push_str(&t.comment);
     }
     let tip = tip_text.trim_end().to_string();
-    let label = name_of(app, Some((icon, shown)), &t.name, style::SANS, tip);
+    let label = name_of(app, Some(icon), &name, style::SANS, tip);
 
-    let node = Node::Table(conn, db.to_string(), t.name.clone());
-    tree_row(
+    let node = Node::Table(conn, db.clone(), name.clone());
+    node_row(
         app,
-        TreeRow {
+        NodeRow {
             node: node.clone(),
             icon_x: TABLE_X,
-            open: None,
+            arrow: false,
             label,
             on_press: Message::Select(node),
             on_double_click: Some(Message::Do(Action::OpenData {
                 conn,
-                database: db.to_string(),
-                table: t.name.clone(),
+                database: db.clone(),
+                table: name.clone(),
             })),
-            menu: Menu::Table(conn, db.to_string(), t.name.clone()),
-            shown,
+            menu: Menu::Table(conn, db, name),
         },
     )
 }
 
-/// The name on a row, with its icon and strength before it, in the room that
-/// the rest of the row leaves. It is shortened when it is too long, as a second
+/// The name on a row, with its icon before it, in the room that the rest
+/// of the row leaves. It is shortened when it is too long, as a second
 /// line would run into the next row; the tooltip then has all of it, above
 /// `tip`.
 fn name_of<'a>(
     app: &'a App,
-    lead: Option<(Icon, f32)>,
+    lead: Option<Icon>,
     name: &str,
     font: Font,
     tip: String,
@@ -335,7 +362,7 @@ fn name_of<'a>(
         }
         let shown = text(shown).size(size).font(font);
         let label = row![]
-            .push(lead.map(|(kind, alpha)| icon(kind, ICON, alpha)))
+            .push(lead.map(|kind| icon(kind, ICON, 1.0)))
             .push(shown.wrapping(text::Wrapping::None))
             .spacing(NAME_GAP)
             .align_y(Alignment::Center);
@@ -346,7 +373,7 @@ fn name_of<'a>(
         };
         container(label).center_y(Fill).into()
     });
-    label.height(ROW_HEIGHT).into()
+    label.height(ROW).into()
 }
 
 /// Small text at the right of a row.
@@ -358,13 +385,6 @@ fn aside<'a>(content: String) -> Element<'a, Message> {
         .into()
 }
 
-/// How far a row is there that came with a list: the rows fade in one after
-/// another.
-fn appears(app: &App, loaded: Option<Instant>, index: usize) -> f32 {
-    let delay = index.min(STAGGER_ROWS) as u64 * STAGGER_MS;
-    app.motion.staggered(loaded, delay, 280)
-}
-
 /// How strong the highlight of a row is: 0 when it is not selected.
 fn highlight(app: &App, node: &Node) -> f32 {
     if app.selected.as_ref() == Some(node) {
@@ -374,25 +394,22 @@ fn highlight(app: &App, node: &Node) -> f32 {
     }
 }
 
-/// One clickable line in the tree.
-struct TreeRow<'a> {
+/// A row with a node, which can be clicked.
+struct NodeRow<'a> {
     node: Node,
     icon_x: f32,
-    /// With an arrow, unless it is `None`.
-    open: Option<bool>,
+    /// Whether it can open.
+    arrow: bool,
     label: Element<'a, Message>,
     on_press: Message,
     on_double_click: Option<Message>,
     menu: Menu,
-    /// Below 1 while it fades in and slides from the left.
-    shown: f32,
 }
 
-fn tree_row<'a>(app: &App, line: TreeRow<'a>) -> Element<'a, Message> {
-    let shown = line.shown;
+fn node_row<'a>(app: &App, line: NodeRow<'a>) -> Element<'a, Message> {
     let arrow = line
-        .open
-        .map(|open| anim::arrow(open, app.toggled.get(&line.node).copied(), app.motion));
+        .arrow
+        .then(|| anim::arrow(app.arrow_turned(&line.node)));
     let start = match arrow {
         Some(_) => line.icon_x - GAP - ARROW,
         None => line.icon_x,
@@ -412,23 +429,19 @@ fn tree_row<'a>(app: &App, line: TreeRow<'a>) -> Element<'a, Message> {
     // The room at the left is inside, so the highlight spans the row.
     let content = content
         .padding(iced::Padding {
-            left: start + anim::lerp(14.0, 0.0, shown),
+            left: start,
             right: RIGHT,
             ..iced::Padding::ZERO
         })
-        .height(ROW_HEIGHT)
+        .height(ROW)
         .width(Fill)
         .align_y(Alignment::Center)
         .style(move |theme| {
-            let mut style = if selected {
+            if selected {
                 style::selected_row(highlight)(theme)
             } else {
                 container::Style::default()
-            };
-            if shown < 1.0 {
-                style.text_color = Some(theme.palette().text.scale_alpha(shown));
             }
-            style
         });
     let mut area = mouse_area(row_light(content))
         .on_press(line.on_press)
@@ -440,63 +453,65 @@ fn tree_row<'a>(app: &App, line: TreeRow<'a>) -> Element<'a, Message> {
     area.into()
 }
 
-/// What is below a row and is not one itself, from `x` on.
-fn indent(x: f32, content: Element<'_, Message>) -> Element<'_, Message> {
-    row![space().width(x), content].into()
+/// A row that is not a node, from `x` on.
+fn indent<'a>(x: f32, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let content = row![space().width(x), content.into()];
+    container(content).center_y(Fill).into()
 }
 
-fn note<'a>(x: f32, msg: &str) -> Element<'a, Message> {
-    indent(
-        x,
-        container(
-            text(msg.to_string())
-                .size(style::size::SMALL)
-                .style(style::weak_text),
-        )
-        .padding([2, 0])
-        .into(),
-    )
+fn note<'a>(x: f32, msg: &'static str) -> Element<'a, Message> {
+    let msg = text(msg).size(style::size::SMALL).style(style::weak_text);
+    indent(x, msg.wrapping(text::Wrapping::None))
 }
 
 /// "Working on it" line: a spinner with a gently pulsing label.
-fn busy<'a>(app: &App, x: f32, msg: &str) -> Element<'a, Message> {
+fn busy<'a>(app: &App, x: f32, msg: &'static str) -> Element<'a, Message> {
     let pulse = app.motion.pulse(1200);
-    indent(
-        x,
-        container(
-            row![
-                anim::spinner(14.0, app.motion),
-                text(msg.to_string())
-                    .size(style::size::SMALL)
-                    .style(move |t| style::faded(style::weak_text(t), 0.6 + 0.4 * pulse)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .padding([3, 0])
-        .into(),
-    )
+    let msg = text(msg)
+        .size(style::size::SMALL)
+        .style(move |t| style::faded(style::weak_text(t), 0.6 + 0.4 * pulse))
+        .wrapping(text::Wrapping::None);
+    let content = row![anim::spinner(14.0, app.motion), msg]
+        .spacing(8)
+        .align_y(Alignment::Center);
+    indent(x, content)
+}
+
+/// As much of an error as its row shows, and how high that is, in a tree of
+/// this width.
+pub(crate) fn error_text(error: &str, depth: usize, width: f32) -> (String, f32) {
+    let room = (width - icon_x(depth) - RIGHT).max(0.0);
+    let size = style::size::SMALL;
+    let error = one_line(error);
+    let (shown, _) = shorten_lines(&error, ERROR_LINES, room, size, style::SANS);
+    let height = measure(&shown, size, style::SANS, room).height;
+    // Whole pixels, so the rows below it stay sharp.
+    (shown, (height + 2.0 * ERROR_SIDE).ceil().max(ROW))
 }
 
 /// An error line that shakes when it appears.
-fn error<'a>(app: &App, x: f32, msg: &str, since: Option<Instant>) -> Element<'a, Message> {
+fn error<'a>(
+    app: &App,
+    depth: usize,
+    width: f32,
+    error: String,
+    since: Option<Instant>,
+) -> Element<'a, Message> {
     let shake = app.motion.shake(since, 500);
+    let (shown, _) = error_text(&error, depth, width);
+    let shown = text(shown)
+        .size(style::size::SMALL)
+        .style(style::error_text)
+        .wrapping(text::Wrapping::WordOrGlyph);
     // The shake needs room at the left too.
-    indent(
-        x - 8.0,
-        container(
-            text(msg.to_string())
-                .size(style::size::SMALL)
-                .style(style::error_text),
-        )
+    container(explained(app, shown, error, tooltip::Position::Bottom))
         .padding(iced::Padding {
-            top: 2.0,
-            bottom: 2.0,
-            left: 8.0 + shake,
+            left: icon_x(depth) + shake,
             right: RIGHT - shake,
+            ..iced::Padding::ZERO
         })
-        .into(),
-    )
+        .center_y(Fill)
+        .into()
 }
 
 /// Content with a tooltip, but not while a menu or a dialog is open: a tooltip

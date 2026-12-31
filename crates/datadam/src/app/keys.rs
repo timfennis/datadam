@@ -204,40 +204,6 @@ impl App {
         }
     }
 
-    /// The navigator's items in the order it shows them: connections, the
-    /// databases of an expanded connection, the tables of an expanded
-    /// database. Lines that only say something (loading, errors) are not items.
-    pub fn navigator_nodes(&self) -> Vec<Node> {
-        let mut nodes = Vec::new();
-        for cfg in &self.config.connections {
-            let conn = Node::Conn(cfg.id);
-            let open = self.expanded.contains(&conn);
-            nodes.push(conn);
-            let Some(state) = self.conns.get(&cfg.id) else {
-                continue;
-            };
-            if !open || !matches!(state.status, ConnStatus::Connected(_)) {
-                continue;
-            }
-            let Load::Ready(dbs) = &state.databases else {
-                continue;
-            };
-            for db in dbs {
-                let node = Node::Db(cfg.id, db.clone());
-                let open = self.expanded.contains(&node);
-                nodes.push(node);
-                if let (true, Some(Load::Ready(tables))) = (open, state.tables.get(db)) {
-                    nodes.extend(
-                        tables
-                            .iter()
-                            .map(|t| Node::Table(cfg.id, db.clone(), t.name.clone())),
-                    );
-                }
-            }
-        }
-        nodes
-    }
-
     /// An arrow or Enter in the navigator.
     pub(super) fn navigator_key(&mut self, key: key::Named) -> Task<Message> {
         let nodes = self.navigator_nodes();
@@ -256,7 +222,7 @@ impl App {
         let node = nodes[at].clone();
         let parent = parent_of(&node);
         let expandable = !matches!(node, Node::Table(..));
-        let open = self.expanded.contains(&node);
+        let open = self.is_open(&node);
         match key {
             key::Named::ArrowUp => self.select(nodes[at.saturating_sub(1)].clone()),
             key::Named::ArrowDown => self.select(nodes[(at + 1).min(nodes.len() - 1)].clone()),

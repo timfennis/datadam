@@ -1,0 +1,322 @@
+//! The tree of the navigator as one flat list of rows, each with its place:
+//! what is drawn, and what the arrow keys walk through.
+
+use super::*;
+use crate::ui::anim;
+use crate::ui::navigator::error_text;
+
+#[cfg(test)]
+mod tests;
+
+/// The height of a row.
+pub const ROW: f32 = 24.0;
+/// That of the button below a connection that failed.
+const RETRY: f32 = 28.0;
+/// How long a list takes to fold open or closed.
+pub const FOLD_MS: u64 = 140;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowKind {
+    Node(Node),
+    Busy(&'static str),
+    Note(&'static str),
+    /// All of the error; the row shows as much as fits.
+    Error(String),
+    Retry(ConnId),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeRow {
+    pub kind: RowKind,
+    /// 0 for a connection.
+    pub depth: usize,
+    pub parent: Option<Node>,
+    pub top: f32,
+    pub height: f32,
+    /// How much of the height is not cut off by a list that folds. The next
+    /// row starts right below this.
+    pub shown: f32,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Tree {
+    pub rows: Vec<TreeRow>,
+    pub height: f32,
+}
+
+/// The line that shows which rows are below a node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    /// The row of the node, in [`Tree::rows`].
+    pub row: usize,
+    pub top: f32,
+    pub height: f32,
+}
+
+/// A node that opens or closes, from where it was at that moment.
+#[derive(Clone, Copy, Debug)]
+pub struct Fold {
+    pub from: f32,
+    /// The same for the arrow. It differs when a list arrives in an open node:
+    /// that folds open from the height of "Loading…", but the arrow is there.
+    pub arrow: f32,
+    pub at: Instant,
+}
+
+impl Tree {
+    fn push(&mut self, kind: RowKind, depth: usize, parent: Option<Node>, height: f32) {
+        self.rows.push(TreeRow {
+            kind,
+            depth,
+            parent,
+            top: self.height,
+            height,
+            shown: height,
+        });
+        self.height += height;
+    }
+
+    /// Leaves `part` of the height of the rows from `first` on.
+    fn cut(&mut self, first: usize, part: f32) {
+        let Some(top) = self.rows.get(first).map(|r| r.top) else {
+            return;
+        };
+        let end = top + (self.height - top) * part;
+        let kept = self.rows[first..].partition_point(|r| r.top < end);
+        self.rows.truncate(first + kept);
+        if let Some(last) = self.rows[first..].last_mut() {
+            last.shown = last.shown.min(end - last.top);
+        }
+        self.height = end;
+    }
+
+    /// The lines of the nodes with rows below them.
+    pub fn lines(&self) -> Vec<Line> {
+        let mut lines = Vec::new();
+        // The nodes of which the last row did not come yet.
+        let mut open: Vec<usize> = Vec::new();
+        let mut end = |row: usize, at: f32| {
+            let top = self.rows[row].top + self.rows[row].shown;
+            if at > top {
+                let height = at - top;
+                lines.push(Line { row, top, height });
+            }
+        };
+        for (i, row) in self.rows.iter().enumerate() {
+            while let Some(last) = open.pop_if(|o| self.rows[*o].depth >= row.depth) {
+                end(last, row.top);
+            }
+            if matches!(row.kind, RowKind::Node(_)) {
+                open.push(i);
+            }
+        }
+        for last in open {
+            end(last, self.height);
+        }
+        lines.sort_by_key(|l| l.row);
+        lines
+    }
+}
+
+/// How a tree is built.
+#[derive(Clone, Copy)]
+struct Look {
+    /// Only the height of an error depends on it.
+    width: f32,
+    /// In the middle of folding, or as it will be after that.
+    folding: bool,
+}
+
+impl App {
+    /// The rows as they are now, in the middle of folding too. With an infinite
+    /// `width` an error is one line high; the rows are the same.
+    pub fn tree(&self, width: f32) -> Tree {
+        self.build(Look {
+            width,
+            folding: true,
+        })
+    }
+
+    /// The navigator's items in the order it shows them: connections, the
+    /// databases of an open connection, the tables of an open database. Lines
+    /// that only say something (loading, errors) are not items. A list that
+    /// folds counts as done, so the keys act on where the tree is going.
+    pub fn navigator_nodes(&self) -> Vec<Node> {
+        let look = Look {
+            width: f32::INFINITY,
+            folding: false,
+        };
+        let nodes = self.build(look).rows.into_iter().map(|r| r.kind);
+        nodes
+            .filter_map(|kind| match kind {
+                RowKind::Node(node) => Some(node),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn build(&self, look: Look) -> Tree {
+        let mut tree = Tree::default();
+        for connection in &self.config.connections {
+            self.add(&mut tree, Node::Conn(connection.id), None, look);
+        }
+        tree
+    }
+
+    /// Adds a connection or a database, with what is below it.
+    fn add(&self, tree: &mut Tree, node: Node, parent: Option<Node>, look: Look) {
+        let depth = usize::from(parent.is_some());
+        tree.push(RowKind::Node(node.clone()), depth, parent, ROW);
+        let part = match look.folding {
+            true => self.folded(&node),
+            false => f32::from(self.is_open(&node)),
+        };
+        if part > 0.0 {
+            let first = tree.rows.len();
+            self.add_list(tree, &node, look);
+            if part < 1.0 {
+                tree.cut(first, part);
+            }
+        }
+    }
+
+    /// Adds all that is below a node.
+    fn add_list(&self, tree: &mut Tree, node: &Node, look: Look) {
+        let (Node::Conn(id) | Node::Db(id, _) | Node::Table(id, ..)) = node;
+        let Some(state) = self.conns.get(id) else {
+            return;
+        };
+        let depth = match node {
+            Node::Conn(_) => 1,
+            _ => 2,
+        };
+        let parent = || Some(node.clone());
+        let busy = |tree: &mut Tree, what| tree.push(RowKind::Busy(what), depth, parent(), ROW);
+        let error = |tree: &mut Tree, e: &str| {
+            // No need to measure it for the rows alone.
+            let height = match look.width.is_finite() {
+                true => error_text(e, depth, look.width).1,
+                false => ROW,
+            };
+            tree.push(RowKind::Error(e.into()), depth, parent(), height);
+        };
+        match (node, &state.status) {
+            (Node::Table(..), _) | (_, ConnStatus::Disconnected) => {}
+            (_, ConnStatus::Connecting) => busy(tree, "Connecting…"),
+            (_, ConnStatus::Failed(e)) => {
+                error(tree, e);
+                tree.push(RowKind::Retry(*id), depth, parent(), RETRY);
+            }
+            (Node::Conn(_), ConnStatus::Connected(_)) => match &state.databases {
+                Load::Idle | Load::Loading => busy(tree, "Loading databases…"),
+                Load::Failed(e) => error(tree, e),
+                Load::Ready(databases) => {
+                    for database in databases {
+                        self.add(tree, Node::Db(*id, database.clone()), parent(), look);
+                    }
+                }
+            },
+            (Node::Db(_, database), ConnStatus::Connected(_)) => match state.tables.get(database) {
+                None | Some(Load::Idle | Load::Loading) => busy(tree, "Loading tables…"),
+                Some(Load::Failed(e)) => error(tree, e),
+                Some(Load::Ready(tables)) if tables.is_empty() => {
+                    tree.push(RowKind::Note("(no tables)"), depth, parent(), ROW);
+                }
+                Some(Load::Ready(tables)) => {
+                    tree.rows.reserve(tables.len());
+                    for table in tables {
+                        let table = Node::Table(*id, database.clone(), table.name.clone());
+                        tree.push(RowKind::Node(table), depth, parent(), ROW);
+                    }
+                }
+            },
+        }
+    }
+
+    /// How high the list below a node is when it is open.
+    fn list_height(&self, node: &Node) -> f32 {
+        let mut tree = Tree::default();
+        let look = Look {
+            width: f32::INFINITY,
+            folding: true,
+        };
+        self.add_list(&mut tree, node, look);
+        tree.height
+    }
+
+    /// Whether a node is open, or on its way there.
+    pub fn is_open(&self, node: &Node) -> bool {
+        self.expanded.contains(node)
+    }
+
+    /// How far a node is open now: 0 when it is closed, 1 when it is open.
+    pub fn folded(&self, node: &Node) -> f32 {
+        self.on_the_way(node, |fold| fold.from)
+    }
+
+    /// The same for its arrow, that does not go back when a list arrives.
+    pub fn arrow_turned(&self, node: &Node) -> f32 {
+        self.on_the_way(node, |fold| fold.arrow)
+    }
+
+    fn on_the_way(&self, node: &Node, from: impl Fn(&Fold) -> f32) -> f32 {
+        let end = f32::from(self.is_open(node));
+        self.folds.get(node).map_or(end, |fold| {
+            let part = self.motion.progress(Some(fold.at), FOLD_MS);
+            anim::lerp(from(fold), end, part)
+        })
+    }
+
+    /// Opens or closes a node, from where it is now.
+    pub(super) fn set_open(&mut self, node: &Node, open: bool) {
+        if self.is_open(node) == open {
+            return;
+        }
+        let (from, arrow) = (self.folded(node), self.arrow_turned(node));
+        if open {
+            self.expanded.insert(node.clone());
+        } else {
+            self.expanded.remove(node);
+        }
+        self.fold(node.clone(), from, arrow);
+    }
+
+    /// Puts a loaded list below a node with `put`. When the node is open, the
+    /// list folds open from the height of what was there.
+    pub(super) fn list_arrives(&mut self, node: Node, put: impl FnOnce(&mut Self)) {
+        let (part, arrow) = (self.folded(&node), self.arrow_turned(&node));
+        let before = match part > 0.0 {
+            true => self.list_height(&node) * part,
+            false => 0.0,
+        };
+        put(self);
+        if before > 0.0 {
+            let after = self.list_height(&node);
+            let from = if after > before { before / after } else { 1.0 };
+            self.fold(node, from, arrow);
+        }
+    }
+
+    fn fold(&mut self, node: Node, from: f32, arrow: f32) {
+        // Those that are done do nothing anymore.
+        let motion = self.motion;
+        self.folds
+            .retain(|_, fold| motion.running(Some(fold.at), FOLD_MS));
+        if motion.enabled {
+            let at = motion.now;
+            self.folds.insert(node, Fold { from, arrow, at });
+            self.animate(FOLD_MS + 50);
+        }
+    }
+
+    /// The node of which the line is brighter: the one that the selected row is
+    /// below, or the selected node itself when it is open.
+    pub fn lit_level(&self) -> Option<Node> {
+        let selected = self.selected.as_ref()?;
+        if self.is_open(selected) {
+            Some(selected.clone())
+        } else {
+            parent_of(selected)
+        }
+    }
+}

@@ -334,6 +334,13 @@ pub fn lit_row(theme: &Theme) -> container::Style {
     }
 }
 
+/// The line in the navigator from a node down to its last row; `lit` for the
+/// level of the selected row.
+pub fn level_line(theme: &Theme, lit: bool) -> Color {
+    let strength = if lit { 0.5 } else { 0.18 };
+    theme.palette().text.scale_alpha(strength)
+}
+
 /// Fades a text style in or out.
 pub fn faded(style: text::Style, alpha: f32) -> text::Style {
     text::Style {

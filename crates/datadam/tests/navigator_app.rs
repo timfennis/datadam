@@ -2,6 +2,8 @@
 
 mod window;
 
+use std::time::Duration;
+
 use datadam::app::{App, ConnStatus, Message, Node};
 use datadam::ui::icon::Icon;
 use datadam::ui::navigator::status_tip;
@@ -61,18 +63,23 @@ fn load_databases(app: &mut App, id: ConnId, names: &[&str]) {
 }
 
 fn load_tables(app: &mut App, id: ConnId, database: &str) {
-    let table = |name: &str, kind| TableInfo {
-        name: name.into(),
-        kind,
+    let tables = [
+        ("address", TableKind::Table),
+        ("customer", TableKind::Table),
+        ("sales", TableKind::View),
+    ];
+    load_these(app, id, database, &tables);
+}
+
+fn load_these(app: &mut App, id: ConnId, database: &str, tables: &[(&str, TableKind)]) {
+    let table = |(name, kind): &(&str, TableKind)| TableInfo {
+        name: name.to_string(),
+        kind: kind.clone(),
         engine: None,
         rows_estimate: None,
         comment: String::new(),
     };
-    let tables = vec![
-        table("address", TableKind::Table),
-        table("customer", TableKind::Table),
-        table("sales", TableKind::View),
-    ];
+    let tables = tables.iter().map(table).collect();
     let loaded = Response::Tables(id, database.into(), Ok(tables));
     let _ = app.update(Message::Worker(loaded));
 }
@@ -364,6 +371,154 @@ fn the_status_is_a_dot_on_the_icon_with_a_ring_around_it() {
                     assert!(near(at(x, y), row), "{what}: {x}, {y}");
                 }
             }
+        }
+    }
+}
+
+/// The first text that starts so, before scrolling.
+fn text_from(window: &mut Window, start: &'static str) -> Rectangle {
+    let found = window.select(move |candidate: Candidate<'_>| match candidate {
+        Candidate::Text {
+            content, bounds, ..
+        } if content.starts_with(start) => Some(bounds),
+        _ => None,
+    });
+    *found.first().unwrap_or_else(|| panic!("no {start}"))
+}
+
+/// Whether something floats over the things around `at` with the mouse there.
+fn has_tooltip(window: &mut Window, at: Rectangle, over: Rectangle) -> bool {
+    window.move_to(Point::new(600.0, 400.0));
+    let without = window.pixels(&Theme::Light, 1.0).part(over);
+    window.move_to(at.center());
+    window.pixels(&Theme::Light, 1.0).part(over) != without
+}
+
+#[test]
+fn a_long_table_name_stays_on_one_line_with_all_of_it_in_a_tooltip() {
+    let (mut app, id) = connected("Shop", ConnectionMode::Normal);
+    let _ = app.update(Message::Toggle(Node::Conn(id)));
+    load_databases(&mut app, id, &["orders"]);
+    let _ = app.update(Message::Toggle(database(id, "orders")));
+    let long = "customer order line with the discounts of the past few years, archived";
+    let tables = [
+        (long, TableKind::Table),
+        ("short", TableKind::Table),
+        ("sales", TableKind::View),
+    ];
+    load_these(&mut app, id, "orders", &tables);
+    let mut window = Window::new(app, SMALLEST);
+    let end = navigator_width(&window);
+    let name = text_from(&mut window, "cust");
+    let short = text_from(&mut window, "short");
+    assert!(!window.shows(long));
+    assert!((name.height - short.height).abs() < 0.1, "{name:?}");
+    assert!((short.y - name.y - 24.0).abs() < 0.1, "{name:?}, {short:?}");
+    assert!(name.x + name.width < end, "{name:?}");
+    for (at, cut) in [(name, true), (short, false)] {
+        // At the right of the row, in the next pane.
+        let beside = Rectangle::new(Point::new(end, at.y - 4.0), (60.0, 30.0).into());
+        assert_eq!(has_tooltip(&mut window, at, beside), cut, "{at:?}");
+    }
+}
+
+#[test]
+fn a_long_error_is_cut_with_all_of_it_in_a_tooltip() {
+    let mut app = app();
+    let id = add(&mut app, "Shop", ConnectionMode::Normal);
+    let _ = app.update(Message::Toggle(Node::Conn(id)));
+    let error = "no route to the server ".repeat(20);
+    let failed = Response::Connected(id, Err(error.clone()));
+    let _ = app.update(Message::Worker(failed));
+    app.toasts.clear();
+    let mut window = Window::new(app, SMALLEST);
+    let shown = text_from(&mut window, "no route");
+    let button = window.bounds("Try again").expect("the button");
+    assert!(shown.height < 4.0 * 16.0, "{shown:?}");
+    assert!(shown.y + shown.height <= button.y, "{shown:?}, {button:?}");
+    let below = Rectangle {
+        y: shown.y + shown.height + 40.0,
+        height: 20.0,
+        ..shown
+    };
+    assert!(has_tooltip(&mut window, shown, below));
+}
+
+/// Goes to a moment after a fold of `node` started.
+fn after(window: &mut Window, node: &Node, ms: u64) {
+    let at = window.app.folds[node].at + Duration::from_millis(ms);
+    let _ = window.app.update(Message::Frame(at));
+}
+
+#[test]
+fn a_list_that_folds_cuts_off_its_last_row() {
+    let (mut window, id) = open_tree();
+    window.app.motion.enabled = true;
+    // Closes, as "orders" is open.
+    let orders = database(id, "orders");
+    let _ = window.app.update(Message::Toggle(orders.clone()));
+    let _ = window.app.update(Message::Select(Node::Conn(id)));
+    let list = icon(&mut window, Icon::Table).center_y() - 12.0;
+    let whole = window.bounds("address").expect("the first table");
+    let mut last = 72.0;
+    for ms in [10, 20, 40, 60] {
+        after(&mut window, &orders, ms);
+        let height = window.app.folded(&orders) * 72.0;
+        assert!(height < last && height > 0.0, "{ms}: {height}");
+        last = height;
+        // The rows keep their place and size; nothing is drawn below the list.
+        assert_eq!(window.bounds("address"), Some(whole), "{ms}");
+        let below = Rectangle::new(
+            Point::new(30.0, (list + height).ceil() + 1.0),
+            (80.0, 90.0).into(),
+        );
+        let pixels = window.pixels(&Theme::Light, 1.0);
+        let empty = Theme::Light.palette().background;
+        assert!(pixels.part(below).iter().all(|p| near(*p, empty)), "{ms}");
+    }
+}
+
+#[test]
+fn the_line_of_the_selected_level_is_brighter() {
+    let (mut window, id) = open_tree();
+    let conn = Node::Conn(id);
+    let orders = database(id, "orders");
+    let table = Node::Table(id, "orders".into(), "address".into());
+    let y = icon(&mut window, Icon::Table).center_y() as usize;
+    let icon_x = icon(&mut window, Icon::MySql).x;
+    // Under the middle of the arrows.
+    let lines = [icon_x - 10.0, icon_x + 2.0].map(|x| x as usize);
+    for theme in THEMES {
+        let look = |lit| {
+            let color = style::level_line(&theme, lit);
+            let under = theme.palette().background;
+            datadam::ui::anim::mix(under, Color { a: 1.0, ..color }, color.a)
+        };
+        for (node, lit) in [
+            // The parent of a closed database, and what is open itself.
+            (database(id, "audit"), [true, false]),
+            (conn.clone(), [true, false]),
+            (orders.clone(), [false, true]),
+            (table.clone(), [false, true]),
+        ] {
+            let _ = window.app.update(Message::Select(node.clone()));
+            // Not on the row of the table, which can be selected.
+            let pixels = window.pixels(&theme, 1.0);
+            for (x, lit) in lines.into_iter().zip(lit) {
+                let seen = pixels.at(x, y + 24);
+                assert!(near(seen, look(lit)), "{theme}, {node:?}, {x}: {seen:?}");
+                // One pixel wide.
+                for beside in [x - 1, x + 1] {
+                    let seen = pixels.at(beside, y + 24);
+                    assert!(near(seen, theme.palette().background), "{seen:?}");
+                }
+            }
+            if node == database(id, "audit") {
+                continue;
+            }
+            // The one of the connection is also beside a closed database.
+            let seen = pixels.at(lines[0], y - 48);
+            assert!(near(seen, look(lit[0])), "{theme}, {node:?}: {seen:?}");
         }
     }
 }

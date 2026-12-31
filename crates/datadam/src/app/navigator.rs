@@ -32,12 +32,11 @@ impl App {
 
     pub(super) fn toggle(&mut self, node: Node) {
         self.select(node.clone());
-        self.toggled.insert(node.clone(), self.motion.now);
-        self.animate(200);
-        if self.expanded.remove(&node) {
+        let open = !self.is_open(&node);
+        self.set_open(&node, open);
+        if !open {
             return;
         }
-        self.expanded.insert(node.clone());
         match node {
             Node::Conn(id) => {
                 let state = self.conns.entry(id).or_default();

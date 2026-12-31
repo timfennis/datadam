@@ -6,7 +6,7 @@
 
 use std::f32::consts::{PI, TAU};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, path::Arc};
@@ -14,6 +14,7 @@ use iced::widget::canvas::{LineCap, Program};
 use iced::widget::{container, stack};
 use iced::{Color, Element, Fill, Length, Point, Radians, Rectangle, Renderer, Theme, Vector};
 
+use crate::app::ROW;
 use crate::ui::driver_icon;
 use crate::ui::icon::{Icon, icon};
 
@@ -51,14 +52,6 @@ impl Motion {
     /// Like [`Motion::linear`], with an ease-out curve: fast start, soft landing.
     pub fn progress(self, since: Option<Instant>, duration_ms: u64) -> f32 {
         ease_out(self.linear(since, duration_ms))
-    }
-
-    /// Like [`Motion::progress`] with a delay, for staggered lists.
-    pub fn staggered(self, since: Option<Instant>, delay_ms: u64, duration_ms: u64) -> f32 {
-        self.progress(
-            since.map(|s| s + Duration::from_millis(delay_ms)),
-            duration_ms,
-        )
     }
 
     /// `true` while an animation that started at `since` is still running.
@@ -242,18 +235,18 @@ fn ease_in_out(t: f32) -> f32 {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Dot {
-    Disconnected,
     Connecting,
     Connected,
     Failed,
 }
 
 /// The room of a [`status_badge`]: the icon at the left, and the dot with its
-/// ring over its bottom right corner.
-const BADGE: f32 = 24.0;
+/// ring over its bottom right corner. As high as its row.
+const BADGE: f32 = ROW;
 const DOT: f32 = 8.0;
 const RING: f32 = 2.0;
-/// The middle of the dot. The ring may stick out below: there is only the row.
+/// The middle of the dot. The last pixel of the ring would be below the row,
+/// and is cut off there: around it there is only the row.
 const DOT_AT: Point = Point::new(18.5, 19.0);
 
 /// An icon with the status of its connection as a dot: pulsing amber while
@@ -265,18 +258,18 @@ const DOT_AT: Point = Point::new(18.5, 19.0);
 /// the mouse is on the row. The badge can tell: it is as high as the row.
 pub fn status_badge<'a, Message: 'a>(
     kind: Icon,
-    dot: Dot,
+    dot: Option<Dot>,
     since: Option<Instant>,
     motion: Motion,
     behind: impl Fn(&Theme, bool) -> Color + 'a,
 ) -> Element<'a, Message> {
-    let alpha = if dot == Dot::Disconnected { 0.5 } else { 1.0 };
+    let alpha = if dot.is_some() { 1.0 } else { 0.5 };
     let icon = container(icon(kind, driver_icon::WIDTH, alpha))
         .width(BADGE)
         .center_y(BADGE);
-    if dot == Dot::Disconnected {
+    let Some(dot) = dot else {
         return icon.into();
-    }
+    };
     let dot = canvas::Canvas::new(StatusDot {
         dot,
         pulse: motion.pulse(900),
@@ -315,7 +308,6 @@ impl<Message, F: Fn(&Theme, bool) -> Color> Program<Message> for StatusDot<F> {
         let lit = cursor.position().is_some_and(|at| rows.contains(&at.y));
         frame.fill(&Path::circle(center, most), (self.behind)(theme, lit));
         match self.dot {
-            Dot::Disconnected => {}
             Dot::Connecting => {
                 let color = super::style::connecting_color();
                 frame.fill(
@@ -349,19 +341,10 @@ impl<Message, F: Fn(&Theme, bool) -> Color> Program<Message> for StatusDot<F> {
 // Expand arrow
 // ---------------------------------------------------------------------------
 
-/// A disclosure triangle that turns when a tree node opens or closes.
-pub fn arrow<'a, Message: 'a>(
-    open: bool,
-    since: Option<Instant>,
-    motion: Motion,
-) -> Element<'a, Message> {
-    let t = motion.progress(since, 160);
-    let angle = if open {
-        lerp(0.0, 90.0, t)
-    } else {
-        lerp(90.0, 0.0, t)
-    };
-    canvas::Canvas::new(ArrowShape { degrees: angle })
+/// A disclosure triangle, which points down when `turned` is 1.
+pub fn arrow<'a, Message: 'a>(turned: f32) -> Element<'a, Message> {
+    let degrees = lerp(0.0, 90.0, turned);
+    canvas::Canvas::new(ArrowShape { degrees })
         .width(12)
         .height(Length::Fixed(12.0))
         .into()
