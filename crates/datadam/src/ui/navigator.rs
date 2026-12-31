@@ -3,7 +3,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::discriminant;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Instant;
 
 use iced::mouse::Interaction;
@@ -12,8 +12,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Fill, Font, Size};
 
-use crate::app::{Action, App, ConnState, ConnStatus, Load, Menu, Message, NavView, Node};
-use crate::app::{ROW, RowKind, TreeRow};
+use crate::app::{Action, App, ConnState, ConnStatus, Load, Menu, Message, Node};
+use crate::app::{ROW, RowKind, Tree, TreeRow};
 use crate::ui::anim::{self, Dot};
 use crate::ui::driver_icon::animal;
 use crate::ui::focus::scroll_to_show;
@@ -557,27 +557,37 @@ fn scroll_id() -> iced::widget::Id {
     iced::widget::Id::from("navigator-scroll")
 }
 
-/// Scrolls until the part from `top` to `bottom` of a tree of `height` is in
-/// view, and says where that is.
-///
-/// The tree can still be folding: these are its places after that. iced keeps an
-/// offset below the end of what it scrolls, and goes on to it while that grows,
-/// until the user scrolls.
-pub(crate) fn reveal(top: f32, bottom: f32, height: f32) -> iced::Task<NavView> {
+/// Scrolls until a row is in view.
+pub(crate) struct Reveal {
+    /// As it is when nothing folds anymore, in any width. iced keeps an offset
+    /// below the end of what it scrolls, and goes on to it while that grows,
+    /// until the user scrolls.
+    pub tree: Tree,
+    /// Which of its rows.
+    pub row: usize,
+    /// How much of the top of the view is covered when it is there.
+    pub covered: f32,
+    /// Only when the view shows a part of one of these, from top to bottom.
+    pub seen_at: Option<Vec<(f32, f32)>>,
+    /// The offset that was last asked in this way.
+    pub asked: Arc<Mutex<f32>>,
+}
+
+/// The heights and the offset are those of the moment that it happens: the app
+/// can know older ones.
+pub(crate) fn reveal(reveal: Reveal) -> iced::Task<Message> {
     use iced::advanced::widget::Operation;
     use iced::advanced::widget::operation::{Outcome, Scrollable};
     use iced::widget::operation::AbsoluteOffset;
     use iced::{Rectangle, Vector};
 
-    struct Reveal {
-        top: f32,
-        bottom: f32,
-        height: f32,
-        view: Option<NavView>,
+    struct Scroll {
+        to: Reveal,
+        done: bool,
     }
 
-    impl Operation<NavView> for Reveal {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<NavView>)) {
+    impl Operation<Message> for Scroll {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Message>)) {
             operate(self);
         }
 
@@ -585,35 +595,61 @@ pub(crate) fn reveal(top: f32, bottom: f32, height: f32) -> iced::Task<NavView> 
             &mut self,
             id: Option<&iced::widget::Id>,
             bounds: Rectangle,
-            _content: Rectangle,
+            content: Rectangle,
             translation: Vector,
             state: &mut dyn Scrollable,
         ) {
             if id != Some(&scroll_id()) {
                 return;
             }
-            let end = limit_top(translation.y, self.height, bounds.height);
+            let Reveal {
+                tree,
+                row,
+                covered,
+                seen_at,
+                asked,
+            } = &mut self.to;
+            let mut asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(places) = seen_at {
+                // On its way to the offset that was asked, or where the user is.
+                let end = (content.height - bounds.height).max(0.0);
+                let on_its_way = (translation.y - asked.min(end)).abs() < 1.0;
+                let goes_to = if on_its_way { *asked } else { translation.y };
+                let seen = |(top, bottom): &(f32, f32)| {
+                    [translation.y, goes_to]
+                        .iter()
+                        .any(|from| *bottom > from + *covered && *top < from + bounds.height)
+                };
+                if !places.iter().any(seen) {
+                    return;
+                }
+            }
+            tree.fit(bounds.width);
+            let row = &tree.rows[*row];
+            let (top, bottom) = (row.top - *covered, row.top + row.height);
+            let from = limit_top(translation.y, tree.height, bounds.height);
             // Also when it stays: iced can still have an offset below the end
             // from before, and would go there when a list opens.
-            let to = scroll_to_show(self.top, self.bottom, end, bounds.height);
-            let top = to.unwrap_or(translation.y);
+            let to = scroll_to_show(top, bottom, from, bounds.height);
+            *asked = to.unwrap_or(translation.y);
             state.scroll_to(AbsoluteOffset {
                 x: None,
-                y: Some(top),
+                y: Some(*asked),
             });
-            let size = bounds.size();
-            self.view = Some(NavView { top, size });
+            self.done = true;
         }
 
-        fn finish(&self) -> Outcome<NavView> {
-            self.view.map_or(Outcome::None, Outcome::Some)
+        fn finish(&self) -> Outcome<Message> {
+            if self.done {
+                Outcome::Some(Message::NavigatorRevealed)
+            } else {
+                Outcome::None
+            }
         }
     }
 
-    iced::advanced::widget::operate(Reveal {
-        top,
-        bottom,
-        height,
-        view: None,
+    iced::advanced::widget::operate(Scroll {
+        to: reveal,
+        done: false,
     })
 }

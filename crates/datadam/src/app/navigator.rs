@@ -1,6 +1,7 @@
 //! The navigator tree on the left.
 
 use super::*;
+use crate::ui::navigator::Reveal;
 
 /// The item one level up in the navigator tree.
 pub(super) fn parent_of(node: &Node) -> Option<Node> {
@@ -79,30 +80,51 @@ impl App {
     /// Scrolls the navigator so all of the selected row is in view, when the
     /// lists that fold now are done.
     pub fn reveal_selected(&self) -> Task<Message> {
-        let width = self.nav_view.size.width;
-        let tree = self.tree_after_folds(if width > 0.0 { width } else { f32::INFINITY });
-        let selected = self.selected.clone().map(RowKind::Node);
-        let row = tree
-            .rows
-            .iter()
-            .find(|r| Some(&r.kind) == selected.as_ref());
-        let Some(row) = row else {
+        self.reveal_if_seen_at(None)
+    }
+
+    /// Does `change`, which can put rows above the selected one. When that was in
+    /// view, it stays there.
+    pub(super) fn keep_in_view(&mut self, change: impl FnOnce(&mut Self)) {
+        let place = |app: &Self, tree: Tree| {
+            let row = &tree.rows[app.selected_row(&tree)?];
+            Some((row.top, row.top + row.height))
+        };
+        let width = self.nav_width();
+        let now = place(self, self.tree(width));
+        let done = place(self, self.tree_after_folds(width));
+        change(self);
+        // Without a width the height of an error is not known.
+        if width.is_infinite() || place(self, self.tree_after_folds(width)) != done {
+            let seen_at = now.into_iter().chain(done).collect();
+            let task = self.reveal_if_seen_at(Some(seen_at));
+            self.tasks.push(task);
+        }
+    }
+
+    fn reveal_if_seen_at(&self, seen_at: Option<Vec<(f32, f32)>>) -> Task<Message> {
+        let tree = self.tree_after_folds(f32::INFINITY);
+        let Some(row) = self.selected_row(&tree) else {
             return Task::none();
         };
-        let top = row.top - covered_above(row);
-        ui::navigator::reveal(top, row.top + row.height, tree.height).map(move |view| {
-            let again = view.size.width != width;
-            Message::NavigatorRevealed { view, again }
+        ui::navigator::reveal(Reveal {
+            covered: covered_above(&tree.rows[row]),
+            tree,
+            row,
+            seen_at,
+            asked: self.nav_asked.clone(),
         })
     }
 
-    pub(super) fn navigator_revealed(&mut self, view: NavView, again: bool) -> Task<Message> {
-        self.nav_view = view;
-        if again {
-            self.reveal_selected()
-        } else {
-            Task::none()
-        }
+    fn selected_row(&self, tree: &Tree) -> Option<usize> {
+        let selected = RowKind::Node(self.selected.clone()?);
+        tree.rows.iter().position(|r| r.kind == selected)
+    }
+
+    /// The width of the tree, or an infinite one as long as it is not known.
+    fn nav_width(&self) -> f32 {
+        let width = self.nav_view.size.width;
+        if width > 0.0 { width } else { f32::INFINITY }
     }
 
     /// The server's row estimate of a table, if the navigator loaded it.

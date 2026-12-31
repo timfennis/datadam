@@ -4,7 +4,7 @@ mod window;
 
 use std::time::Duration;
 
-use datadam::app::{Action, App, ConnStatus, Menu, Message, Node};
+use datadam::app::{Action, App, ConnStatus, Load, Menu, Message, Node};
 use datadam::ui::icon::Icon;
 use datadam::ui::navigator::status_tip;
 use datadam::ui::style;
@@ -13,7 +13,9 @@ use datadam_core::domain::{ConnId, ConnectionConfig, ConnectionMode, DriverKind}
 use datadam_core::domain::{ServerInfo, TableInfo, TableKind};
 use iced::keyboard::key::Named;
 use iced::{Color, Event, Point, Rectangle, Theme, mouse};
+use iced_test::futures::futures::StreamExt;
 use iced_test::futures::futures::executor::block_on;
+use iced_test::runtime::{Action as TaskAction, task};
 use iced_test::selector::Candidate;
 use window::Window;
 
@@ -690,6 +692,8 @@ fn the_panel_is_never_empty_when_the_app_is_behind() {
 
 fn press(window: &mut Window, key: Named) {
     block_on(window.update(Message::NavKey { key, shift: false }));
+    // The window never draws before the app heard where the view is now.
+    settle(window);
 }
 
 /// Whether all of the row with this name is in view.
@@ -849,6 +853,194 @@ fn a_user_who_scrolls_away_during_a_fold_stays_there() {
     fold(&mut window, &node, 20);
     assert_eq!(window.app.nav_view.top, 0.0);
     assert!(row_in_view(&mut window, "Shop"));
+}
+
+/// The message about a scroll by the app comes later than its scroll.
+#[test]
+fn a_user_who_scrolls_right_after_a_key_stays_there() {
+    let (mut window, id) = many_tables(5000, SIZE);
+    let selected = Node::Table(id, "orders".into(), table(2000));
+    let _ = window.app.update(Message::Select(selected));
+    // As if nothing was told yet.
+    window.app.nav_view = Default::default();
+    let key = Message::NavKey {
+        key: Named::ArrowDown,
+        shift: false,
+    };
+    let mut actions = task::into_stream(window.app.update(key)).expect("a scroll");
+    while let Some(action) = block_on(actions.next()) {
+        match action {
+            TaskAction::Widget(operation) => {
+                window.operate(operation);
+                wheel(&mut window, 60_000.0);
+                settle(&mut window);
+            }
+            TaskAction::Output(late) => {
+                let more = window.app.update(late);
+                block_on(window.finish(more));
+            }
+            _ => {}
+        }
+    }
+    settle(&mut window);
+    check_filled(&mut window, "after the late message");
+    let moved = 2001.0 * 24.0;
+    let top = window.app.nav_view.top;
+    assert!(top > moved + 50_000.0, "{top}");
+}
+
+/// [`database_at_the_bottom`] with the one above it, or more, opening: their
+/// tables are not there yet.
+fn loading_above(names: &[&str]) -> (Window, Node) {
+    let (mut window, node) = database_at_the_bottom();
+    for name in names {
+        let above = sibling(&node, name);
+        let Node::Db(id, _) = above else {
+            unreachable!();
+        };
+        let state = window.app.conns.get_mut(&id).expect("the connection");
+        state.tables.insert(name.to_string(), Load::Loading);
+        let _ = window.app.update(Message::Toggle(above.clone()));
+        fold(&mut window, &above, 0);
+    }
+    let _ = window.app.update(Message::Select(sibling(&node, names[0])));
+    while window.app.selected.as_ref() != Some(&node) {
+        press(&mut window, Named::ArrowDown);
+    }
+    assert!(row_in_view(&mut window, "db_10"));
+    (window, node)
+}
+
+fn many(count: usize) -> Vec<TableInfo> {
+    let info = |i| TableInfo {
+        name: table(i),
+        kind: TableKind::Table,
+        engine: None,
+        rows_estimate: None,
+        comment: String::new(),
+    };
+    (0..count).map(info).collect()
+}
+
+fn tables_of(node: &Node, tables: Result<Vec<TableInfo>, String>) -> Message {
+    match node {
+        Node::Db(id, name) => Message::Worker(Response::Tables(*id, name.clone(), tables)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn tables_that_arrive_above_the_selection_leave_it_in_view() {
+    for count in [1, 5, 200] {
+        let (mut window, node) = loading_above(&["db_09"]);
+        let above = sibling(&node, "db_09");
+        block_on(window.update(tables_of(&above, Ok(many(count)))));
+        settle(&mut window);
+        if count > 1 {
+            fold(&mut window, &above, 0);
+        }
+        assert!(row_in_view(&mut window, "db_10"), "{count}");
+    }
+    // Without animations, and with an error of more than one row.
+    let error = Err("no route to the server ".repeat(20));
+    for tables in [Ok(many(200)), error] {
+        let (mut window, node) = loading_above(&["db_09"]);
+        window.app.motion.enabled = false;
+        block_on(window.update(tables_of(&sibling(&node, "db_09"), tables)));
+        settle(&mut window);
+        assert!(row_in_view(&mut window, "db_10"));
+    }
+}
+
+/// iced says nothing about the view as long as everything fits.
+#[test]
+fn an_error_that_makes_the_tree_too_high_leaves_the_selection_in_view() {
+    let (mut window, node) = loading_above(&["db_09"]);
+    let Node::Db(id, _) = &node else {
+        unreachable!();
+    };
+    let names = (0..11).map(|i| format!("db_{i:02}")).collect();
+    let state = window.app.conns.get_mut(id).expect("the connection");
+    state.databases = Load::Ready(names);
+    window.size.height += 40.0;
+    window.app.motion.enabled = false;
+    // As if this was the first frame.
+    let mut window = Window::new(window.app, (window.size.width, window.size.height));
+    window.app.nav_view = Default::default();
+    settle(&mut window);
+    assert_eq!(window.app.nav_view, Default::default());
+    let error = Err("no route to the server ".repeat(20));
+    block_on(window.update(tables_of(&sibling(&node, "db_09"), error)));
+    settle(&mut window);
+    assert!(window.app.nav_view.top > 0.0);
+    assert!(row_in_view(&mut window, "db_10"));
+}
+
+/// The second comes when the scroll for the first did not even start.
+#[test]
+fn two_lists_that_arrive_at_once_leave_the_selection_in_view() {
+    let (mut window, node) = loading_above(&["db_05", "db_08"]);
+    let lists = ["db_05", "db_08"].map(|name| sibling(&node, name));
+    let tasks = lists
+        .each_ref()
+        .map(|above| window.app.update(tables_of(above, Ok(many(100)))));
+    for task in tasks {
+        block_on(window.finish(task));
+    }
+    settle(&mut window);
+    fold(&mut window, &lists[0], 0);
+    fold(&mut window, &lists[1], 0);
+    assert!(row_in_view(&mut window, "db_10"));
+}
+
+#[test]
+fn tables_that_arrive_leave_the_view_alone_when_the_user_scrolled_away() {
+    let (mut window, node) = loading_above(&["db_09"]);
+    wheel(&mut window, 100_000.0);
+    settle(&mut window);
+    assert!(window.visible("db_10").is_none());
+    let top = window.app.nav_view.top;
+    let above = sibling(&node, "db_09");
+    block_on(window.update(tables_of(&above, Ok(many(200)))));
+    settle(&mut window);
+    fold(&mut window, &above, 0);
+    assert_eq!(window.app.nav_view.top, top);
+}
+
+#[test]
+fn databases_that_arrive_above_the_selection_leave_it_in_view() {
+    for away in [false, true] {
+        let mut app = app();
+        let first = add(&mut app, "Shop", ConnectionMode::Normal);
+        let others: Vec<_> = (0..40)
+            .map(|i| add(&mut app, &format!("Other {i:02}"), ConnectionMode::Normal))
+            .collect();
+        let state = app.conns.entry(first).or_default();
+        state.status = ConnStatus::Connected(info());
+        state.databases = Load::Loading;
+        app.expanded.insert(Node::Conn(first));
+        let _ = app.update(Message::Select(Node::Conn(others[4])));
+        app.motion.enabled = true;
+        let mut window = Window::new(app, SMALLEST);
+        settle(&mut window);
+        press(&mut window, Named::ArrowDown);
+        if away {
+            wheel(&mut window, 100_000.0);
+            settle(&mut window);
+        }
+        assert_eq!(row_in_view(&mut window, "Other 05"), !away);
+        let top = window.app.nav_view.top;
+        let names = (0..60).map(|i| format!("db_{i:02}")).collect();
+        let loaded = Response::Databases(first, Ok(names));
+        block_on(window.update(Message::Worker(loaded)));
+        settle(&mut window);
+        fold(&mut window, &Node::Conn(first), 0);
+        if away {
+            assert_eq!(window.app.nav_view.top, top);
+        } else {
+            assert!(row_in_view(&mut window, "Other 05"));
+        }
+    }
 }
 
 /// An error above it is higher than a row, and nobody told the app how wide

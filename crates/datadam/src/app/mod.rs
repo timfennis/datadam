@@ -23,7 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, key};
@@ -187,6 +187,9 @@ pub struct App {
     pub expanded: HashSet<Node>,
     pub selected: Option<Node>,
     pub nav_view: NavView,
+    /// Where the app last scrolled the navigator to. A tree that still folds open
+    /// can be too short for it.
+    nav_asked: Arc<Mutex<f32>>,
     pub menu: Option<OpenMenu>,
     pub theme: ThemeChoice,
     /// Whether a result is in the monospaced font.
@@ -312,6 +315,7 @@ impl App {
             expanded: HashSet::new(),
             selected: None,
             nav_view: NavView::default(),
+            nav_asked: Arc::default(),
             menu: None,
             theme: settings.view.theme,
             mono_grid: settings.view.mono_grid,
@@ -520,7 +524,7 @@ impl App {
             Message::Toggle(node) => self.on_toggle(node),
             Message::Select(node) => self.on_select(node),
             Message::NavigatorScrolled(viewport) => self.navigator_scrolled(viewport),
-            Message::NavigatorRevealed { view, again } => self.navigator_revealed(view, again),
+            Message::NavigatorRevealed => Task::none(),
             Message::Editor(tab, action) => self.editor_action(tab, action),
             Message::UndoEdit { tab, redo } => self.undo_edit(tab, redo),
             Message::Completion(at, msg) => self.completion_message(at, msg),

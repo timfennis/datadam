@@ -132,12 +132,9 @@ pub enum Message {
     Select(Node),
     /// The navigator scrolled, or it or the tree got another size.
     NavigatorScrolled(scrollable::Viewport),
-    /// Where [`App::reveal_selected`] left the navigator.
-    NavigatorRevealed {
-        view: NavView,
-        /// It has another width than was thought, so the row can be elsewhere.
-        again: bool,
-    },
+    /// The app scrolled the navigator, so there has to be a new frame. It does
+    /// not say where to: this can come after the user scrolled on.
+    NavigatorRevealed,
     Editor(TabId, text_editor::Action),
     /// Undo (or redo) the last edit in a tab's SQL editor.
     UndoEdit {

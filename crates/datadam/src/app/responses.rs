@@ -383,18 +383,18 @@ impl App {
                     self.log(format!("Loading databases failed: {e}"));
                     self.toast(ToastKind::Error, "Loading databases failed", e.clone());
                 }
-                match result {
-                    Ok(names) => self.list_arrives(Node::Conn(id), |app| {
+                self.keep_in_view(|app| match result {
+                    Ok(names) => app.list_arrives(Node::Conn(id), |app| {
                         app.conns.entry(id).or_default().databases = Load::Ready(names);
                     }),
                     Err(e) => {
-                        let now = self.motion.now;
-                        let state = self.conns.entry(id).or_default();
+                        let now = app.motion.now;
+                        let state = app.conns.entry(id).or_default();
                         state.databases = Load::Failed(e);
                         state.databases_failed = Some(now);
-                        self.animate(600);
+                        app.animate(600);
                     }
-                }
+                });
                 self.refresh_completion(id);
             }
             Response::Tables(id, db, result) => {
@@ -406,19 +406,19 @@ impl App {
                         e.clone(),
                     );
                 }
-                match result {
-                    Ok(tables) => self.list_arrives(Node::Db(id, db.clone()), |app| {
+                self.keep_in_view(|app| match result {
+                    Ok(tables) => app.list_arrives(Node::Db(id, db.clone()), |app| {
                         let state = app.conns.entry(id).or_default();
                         state.tables.insert(db, Load::Ready(tables));
                     }),
                     Err(e) => {
-                        let now = self.motion.now;
-                        let state = self.conns.entry(id).or_default();
+                        let now = app.motion.now;
+                        let state = app.conns.entry(id).or_default();
                         state.tables_failed.insert(db.clone(), now);
                         state.tables.insert(db, Load::Failed(e));
-                        self.animate(600);
+                        app.animate(600);
                     }
-                }
+                });
             }
             Response::TableProps(tab, result) => {
                 if let Some(t) = self.tab_mut(tab)
