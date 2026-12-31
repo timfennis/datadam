@@ -232,6 +232,16 @@ impl ServerInfo {
         };
         format!("{flavor} {version}")
     }
+
+    /// Only the number of the version, for where room is short: `11.4.5`. All
+    /// of a version that does not start with one.
+    pub fn number(&self) -> &str {
+        if !self.version.starts_with(|c: char| c.is_ascii_digit()) {
+            return &self.version;
+        }
+        let rest = |c: char| !c.is_ascii_digit() && c != '.';
+        self.version.split(rest).next().unwrap_or_default()
+    }
 }
 
 enum SortKey<'a> {
@@ -324,5 +334,23 @@ mod tests {
             info("8.0.36", super::DriverKind::MySql).label(),
             "MySQL 8.0.36"
         );
+    }
+
+    #[test]
+    fn the_number_of_a_version_leaves_out_the_rest() {
+        for (version, number) in [
+            ("11.4.5-MariaDB", "11.4.5"),
+            ("8.0.42-0ubuntu0.22.04.1", "8.0.42"),
+            ("17.2 (Debian 17.2-1)", "17.2"),
+            ("8.0.42", "8.0.42"),
+            ("devel 18", "devel 18"),
+            ("", ""),
+        ] {
+            let info = super::ServerInfo {
+                version: version.into(),
+                flavor: super::DriverKind::MySql,
+            };
+            assert_eq!(info.number(), number, "{version}");
+        }
     }
 }

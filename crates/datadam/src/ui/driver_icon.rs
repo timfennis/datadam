@@ -18,7 +18,7 @@ pub fn driver_icon_on_primary<'a, M: 'a>(kind: DriverKind) -> Element<'a, M> {
     })
 }
 
-fn animal(kind: DriverKind) -> Icon {
+pub(super) fn animal(kind: DriverKind) -> Icon {
     match kind {
         DriverKind::MySql => Icon::MySql,
         DriverKind::MariaDb => Icon::MariaDb,

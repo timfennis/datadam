@@ -42,7 +42,8 @@ impl Icon {
             Self::Database => (iced::color!(0xf9e2af), iced::color!(0x805608)),
             Self::View => (iced::color!(0x94e2d5), iced::color!(0x0d6d66)),
             Self::Table | Self::Lock => return style::weak_color(theme),
-            Self::Caution => return style::caution_color(),
+            // A brighter and a darker orange than in texts, for on a selected row.
+            Self::Caution => (iced::color!(0xf09040), iced::color!(0xb85a0c)),
         };
         if theme.extended_palette().is_dark {
             dark
@@ -94,7 +95,8 @@ pub fn icon<'a, M: 'a>(icon: Icon, size: f32, alpha: f32) -> Element<'a, M> {
     drawing(icon, size, opacity, move |theme| icon.color(theme))
 }
 
-/// The same in another colour, for on a background that hides its own.
+/// The same in another colour, for on a background that hides its own. The
+/// alpha of that colour does nothing: the renderer ignores it.
 pub fn icon_in<'a, M: 'a>(
     icon: Icon,
     size: f32,
@@ -184,6 +186,36 @@ mod tests {
                 let seen = mix(behind, Color { a: 1.0, ..color }, color.a);
                 let contrast = behind.relative_contrast(seen);
                 assert!(contrast >= 3.0, "{icon:?}, {theme}: {contrast}");
+            }
+        }
+    }
+
+    /// The drawings are looked up by the number of the icon.
+    #[test]
+    fn the_list_of_icons_is_in_the_order_of_the_enum() {
+        for (i, icon) in Icon::ALL.into_iter().enumerate() {
+            assert_eq!(icon as usize, i, "{icon:?}");
+        }
+    }
+
+    /// Every icon can be on the selected row, also with the mouse on it.
+    #[test]
+    fn every_icon_is_readable_on_the_selected_row() {
+        let over = |under, look: container::Style| match look.background {
+            Some(iced::Background::Color(c)) => mix(under, Color { a: 1.0, ..c }, c.a),
+            other => panic!("{other:?}"),
+        };
+        for theme in THEMES {
+            let row = theme.palette().background;
+            let lit = over(row, style::lit_row(&theme));
+            for row in [row, lit] {
+                let row = over(row, style::selected_row(1.0)(&theme));
+                for icon in Icon::ALL {
+                    let color = icon.color(&theme);
+                    let seen = mix(row, Color { a: 1.0, ..color }, color.a);
+                    let contrast = row.relative_contrast(seen);
+                    assert!(contrast >= 3.0, "{icon:?}, {theme}: {contrast}");
+                }
             }
         }
     }

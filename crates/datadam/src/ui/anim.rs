@@ -11,7 +11,11 @@ use std::time::{Duration, Instant};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, path::Arc};
 use iced::widget::canvas::{LineCap, Program};
+use iced::widget::{container, stack};
 use iced::{Color, Element, Fill, Length, Point, Radians, Rectangle, Renderer, Theme, Vector};
+
+use crate::ui::driver_icon;
+use crate::ui::icon::{Icon, icon};
 
 /// Reference point for looping animations (spinners), so they never jump.
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -244,30 +248,55 @@ pub enum Dot {
     Failed,
 }
 
-/// Connection status: a hollow ring when disconnected, a pulsing amber dot
-/// while connecting, and a "ping" ring right after it connects or fails.
-pub fn status_dot<'a, Message: 'a>(
+/// The room of a [`status_badge`]: the icon at the left, and the dot with its
+/// ring over its bottom right corner.
+const BADGE: f32 = 24.0;
+const DOT: f32 = 8.0;
+const RING: f32 = 2.0;
+/// The middle of the dot. The ring may stick out below: there is only the row.
+const DOT_AT: Point = Point::new(18.5, 19.0);
+
+/// An icon with the status of its connection as a dot: pulsing amber while
+/// connecting, and with a "ping" right after it connects or fails. Without a
+/// connection there is no dot, and the icon is dimmed.
+///
+/// `behind` is the colour of the row, for a ring around the dot. It takes the
+/// theme, which the app does not know when it follows the system, and whether
+/// the mouse is on the row. The badge can tell: it is as high as the row.
+pub fn status_badge<'a, Message: 'a>(
+    kind: Icon,
     dot: Dot,
     since: Option<Instant>,
     motion: Motion,
+    behind: impl Fn(&Theme, bool) -> Color + 'a,
 ) -> Element<'a, Message> {
-    canvas::Canvas::new(StatusDot {
+    let alpha = if dot == Dot::Disconnected { 0.5 } else { 1.0 };
+    let icon = container(icon(kind, driver_icon::WIDTH, alpha))
+        .width(BADGE)
+        .center_y(BADGE);
+    if dot == Dot::Disconnected {
+        return icon.into();
+    }
+    let dot = canvas::Canvas::new(StatusDot {
         dot,
         pulse: motion.pulse(900),
         ping: motion.linear(since, 900),
+        behind,
     })
-    .width(14)
-    .height(14)
-    .into()
+    .width(BADGE)
+    .height(BADGE);
+    // In a layer of its own: an image is above all drawings of its layer.
+    stack![icon, dot].into()
 }
 
-struct StatusDot {
+struct StatusDot<F> {
     dot: Dot,
     pulse: f32,
     ping: f32,
+    behind: F,
 }
 
-impl<Message> Program<Message> for StatusDot {
+impl<Message, F: Fn(&Theme, bool) -> Color> Program<Message> for StatusDot<F> {
     type State = ();
 
     fn draw(
@@ -276,25 +305,21 @@ impl<Message> Program<Message> for StatusDot {
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let center = frame.center();
-        let max = bounds.width.min(bounds.height) / 2.0;
-        let base = max * 0.55;
+        let radius = DOT / 2.0;
+        let most = radius + RING;
+        let center = DOT_AT;
+        let rows = bounds.y..bounds.y + bounds.height;
+        let lit = cursor.position().is_some_and(|at| rows.contains(&at.y));
+        frame.fill(&Path::circle(center, most), (self.behind)(theme, lit));
         match self.dot {
-            Dot::Disconnected => {
-                frame.stroke(
-                    &Path::circle(center, base - 0.5),
-                    Stroke::default()
-                        .with_color(theme.palette().text.scale_alpha(0.5))
-                        .with_width(1.5),
-                );
-            }
+            Dot::Disconnected => {}
             Dot::Connecting => {
                 let color = super::style::connecting_color();
                 frame.fill(
-                    &Path::circle(center, lerp(base * 0.6, base, self.pulse)),
+                    &Path::circle(center, lerp(radius * 0.6, radius, self.pulse)),
                     color.scale_alpha(lerp(0.5, 1.0, self.pulse)),
                 );
             }
@@ -305,7 +330,7 @@ impl<Message> Program<Message> for StatusDot {
                     theme.palette().danger
                 };
                 if self.ping < 1.0 {
-                    let ring = lerp(base, max, ease_out(self.ping));
+                    let ring = lerp(radius, most - 0.75, ease_out(self.ping));
                     frame.stroke(
                         &Path::circle(center, ring),
                         Stroke::default()
@@ -313,7 +338,7 @@ impl<Message> Program<Message> for StatusDot {
                             .with_width(1.5),
                     );
                 }
-                frame.fill(&Path::circle(center, base), color);
+                frame.fill(&Path::circle(center, radius), color);
             }
         }
         vec![frame.into_geometry()]

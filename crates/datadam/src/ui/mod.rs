@@ -23,6 +23,7 @@ pub mod query_error;
 pub mod results;
 pub mod row_editor;
 pub mod row_graph;
+pub mod row_light;
 pub mod scroll_at;
 pub mod sort_icon;
 pub mod style;

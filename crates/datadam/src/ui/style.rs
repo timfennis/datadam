@@ -295,17 +295,42 @@ pub fn backdrop(alpha: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// How much of the primary colour is in the background of a selected row.
+const SELECTED: f32 = 0.5;
+/// And how much of the colour of the text in that of a row under the mouse.
+const LIT: f32 = 0.06;
+
 /// The selected node in the navigator tree; `alpha` fades the highlight in.
 pub fn selected_row(alpha: f32) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let palette = theme.extended_palette();
         container::Style {
             background: Some(Background::Color(
-                palette.primary.weak.color.scale_alpha(0.5 * alpha),
+                palette.primary.weak.color.scale_alpha(SELECTED * alpha),
             )),
             border: Border::default().rounded(4),
             ..container::Style::default()
         }
+    }
+}
+
+/// What is behind the things on a row of the navigator, with `alpha` as in
+/// [`selected_row`]; 0 when it is not selected. `lit` as in [`lit_row`].
+pub fn behind_row(alpha: f32) -> impl Fn(&Theme, bool) -> Color {
+    move |theme, lit| {
+        let palette = theme.extended_palette();
+        let light = if lit { LIT } else { 0.0 };
+        let row = super::anim::mix(palette.background.base.color, theme.palette().text, light);
+        super::anim::mix(row, palette.primary.weak.color, SELECTED * alpha)
+    }
+}
+
+/// A row of the navigator with the mouse on it.
+pub fn lit_row(theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(theme.palette().text.scale_alpha(LIT))),
+        border: Border::default().rounded(4),
+        ..container::Style::default()
     }
 }
 

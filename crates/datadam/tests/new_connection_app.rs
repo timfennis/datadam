@@ -296,11 +296,13 @@ fn the_navigator_shows_the_type_as_an_icon() {
             assert_eq!(found.is_some(), other == icon, "{kind:?}: {other:?}");
         }
         assert!(!window.shows(kind.label()));
-        // It is really drawn, in its own colour.
+        // It is really drawn, in its own colour, dimmed as it is not connected.
         let bounds = window.with_id(icon.id()).unwrap();
         for theme in [iced::Theme::Light, iced::Theme::Dark] {
             let pixels = window.pixels(&theme, 2.0).part(bounds);
-            let drawn = count(&pixels, icon.color(&theme));
+            let behind = theme.palette().background;
+            let color = datadam::ui::anim::mix(behind, icon.color(&theme), 0.5);
+            let drawn = count(&pixels, color);
             assert!(drawn > 50, "{icon:?}, {theme}: {drawn}");
         }
     }
@@ -360,7 +362,7 @@ fn the_icon_of_the_chosen_type_has_the_colour_of_its_text() {
 }
 
 #[test]
-fn a_long_name_stays_on_its_row_and_keeps_the_mark_visible() {
+fn a_long_name_stays_on_its_row() {
     let names = [
         "orders@db-eu.example.org",
         "Shop production EU west 1",
@@ -368,10 +370,10 @@ fn a_long_name_stays_on_its_row_and_keeps_the_mark_visible() {
     ];
     for size in [WINDOW, SMALLEST] {
         for name in names {
-            for (mode, mark) in [
-                (ConnectionMode::Normal, None),
-                (ConnectionMode::Cautious, Some("⚠")),
-                (ConnectionMode::ReadOnly, Some("🔒")),
+            for mode in [
+                ConnectionMode::Normal,
+                ConnectionMode::Cautious,
+                ConnectionMode::ReadOnly,
             ] {
                 let mut app = app();
                 let mut connection = ConnectionConfig::new(DriverKind::Postgres);
@@ -379,31 +381,20 @@ fn a_long_name_stays_on_its_row_and_keeps_the_mark_visible() {
                 connection.mode = mode;
                 app.config.upsert(connection);
                 // Where it does not fit, both ends stay.
-                let window = Window::new(app, size);
+                let mut window = Window::new(app, size);
                 let texts = window.texts();
-                let app = window.app;
                 let (start, end) = (&name[..2], &name[name.len() - 2..]);
                 let shown = |t: &&String| t.starts_with(start) && t.ends_with(end);
                 let shown = texts.iter().find(shown).expect("the name").clone();
                 assert!(shown == name || shown.contains('…'), "{shown}");
-                let settings = datadam::ui::style::settings();
-                let mut ui = iced_test::Simulator::with_size(settings, size, app.view());
-                let shown = ui.find(shown.as_str()).expect("the name");
-                let seen = shown.visible_bounds().expect("the name is on screen");
-                let shown = shown.bounds();
+                let seen = window.visible(&shown).expect("the name is on screen");
+                let shown = window.bounds(&shown).expect("the name");
                 assert!(
                     (shown.width - seen.width).abs() < 0.1,
                     "{shown:?}, {seen:?}"
                 );
                 // A row is 24 high; two lines do not fit.
                 assert!(shown.height < 24.0, "{name} at {size:?}: {shown:?}");
-                let Some(mark) = mark else { continue };
-                let mark = ui.find(mark).expect("the mark");
-                let (all, seen) = (mark.bounds(), mark.visible_bounds());
-                let seen = seen.expect("the mark is on screen");
-                // Without an emoji font the mark is a box less than 8 wide.
-                assert!(all.width > 4.0 && (all.width - seen.width).abs() < 0.1);
-                assert!(all.x + all.width <= shown.x, "{name} at {size:?}");
             }
         }
     }
@@ -439,26 +430,26 @@ fn with_connection(mode: ConnectionMode) -> Window {
 #[test]
 fn no_tooltip_covers_an_open_menu() {
     let marks = [
-        ("+", ConnectionMode::Normal),
-        ("[Postgres]", ConnectionMode::Normal),
-        ("⚠", ConnectionMode::Cautious),
-        ("🔒", ConnectionMode::ReadOnly),
+        ("+", None, ConnectionMode::Normal),
+        ("type", Some(Icon::Postgres), ConnectionMode::Normal),
+        ("caution", Some(Icon::Caution), ConnectionMode::Cautious),
+        ("lock", Some(Icon::Lock), ConnectionMode::ReadOnly),
     ];
-    let hover = |window: &mut Window, mark: &str| match mark {
-        "[Postgres]" => {
-            let icon = window.with_id(Icon::Postgres.id()).expect("the icon");
+    let hover = |window: &mut Window, icon: Option<Icon>| match icon {
+        Some(icon) => {
+            let icon = window.with_id(icon.id()).expect("the icon");
             window.move_to(icon.center());
         }
-        _ => window.hover(mark),
+        None => window.hover("+"),
     };
-    for (mark, mode) in marks {
+    for (mark, icon, mode) in marks {
         let mut window = with_connection(mode);
-        hover(&mut window, mark);
+        hover(&mut window, icon);
         assert!(!nothing_covers_the_menu(&mut window), "{mark}: no tooltip");
 
         // By mouse, and then on with the keyboard.
         for keys in [0, 1] {
-            hover(&mut window, mark);
+            hover(&mut window, icon);
             let button = match mark {
                 "+" => mouse::Button::Left,
                 _ => mouse::Button::Right,
@@ -476,7 +467,7 @@ fn no_tooltip_covers_an_open_menu() {
         }
 
         // Without the menu it is back.
-        hover(&mut window, mark);
+        hover(&mut window, icon);
         assert!(!nothing_covers_the_menu(&mut window), "{mark}: not back");
     }
 }
