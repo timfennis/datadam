@@ -1,27 +1,33 @@
 //! Rows that stay at the top while what they belong to scrolls below them.
 
-use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget};
 use iced::advanced::{layout, mouse, overlay, renderer};
 use iced::{Element, Event, Fill, Length, Rectangle, Size, Vector};
 
+use crate::app::NavView;
 use crate::ui::thin_scroll::{Axis, scroll, scrolls};
 
-/// Keeps the view in place while a list closes.
-pub struct Settle<Message> {
-    /// Not scrolled further than this, or the row of the list would go away
-    /// with its last rows.
-    pub at_most: f32,
+/// Keeps a row in place while lists around it change. Who scrolls wins.
+pub struct Hold<Message> {
+    /// Another one for each.
+    pub id: u64,
+    /// How far to scroll.
+    pub to: f32,
     /// Sent when this was done for the last time.
     pub done: Option<Message>,
 }
 
 /// `content` is a scrollable. The rows have their top in the view, the one that
-/// covers the others first.
+/// covers the others first. `scrolled` tells where the view is when that is not
+/// `known`, and whether it was scrolled during a hold. iced itself says nothing
+/// when everything fits.
 pub fn stays<'a, Message: 'a>(
     content: impl Into<Element<'a, Message>>,
     rows: Vec<(f32, Element<'a, Message>)>,
-    settle: Option<Settle<Message>>,
+    hold: Option<Hold<Message>>,
+    known: NavView,
+    scrolled: impl Fn(NavView, bool) -> Message + 'a,
 ) -> Element<'a, Message> {
     let (tops, rows): (_, Vec<_>) = rows.into_iter().unzip();
     let mut children = vec![content.into()];
@@ -29,7 +35,9 @@ pub fn stays<'a, Message: 'a>(
     Element::new(Stays {
         children,
         tops,
-        settle,
+        hold,
+        known,
+        scrolled: Box::new(scrolled),
     })
 }
 
@@ -37,7 +45,15 @@ struct Stays<'a, Message> {
     /// The content, and then the rows.
     children: Vec<Element<'a, Message>>,
     tops: Vec<f32>,
-    settle: Option<Settle<Message>>,
+    hold: Option<Hold<Message>>,
+    known: NavView,
+    scrolled: Box<dyn Fn(NavView, bool) -> Message + 'a>,
+}
+
+/// Which hold scrolled last, and to where.
+#[derive(Default)]
+struct State {
+    held: Option<(u64, f32)>,
 }
 
 /// The mouse for each of the children: only one of them has it.
@@ -58,6 +74,14 @@ fn cursors(layout: Layout<'_>, cursor: mouse::Cursor) -> impl Fn(usize) -> mouse
 }
 
 impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Stays<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
     fn children(&self) -> Vec<Tree> {
         self.children.iter().map(Tree::new).collect()
     }
@@ -79,15 +103,24 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Stays<'_, Message
         let mut children = self.children.iter_mut().zip(&mut tree.children);
         let (content, state) = children.next().unwrap();
         let node = content.as_widget_mut().layout(state, renderer, limits);
-        if let Some(settle) = &self.settle {
-            // Also when it is not too far: iced can have an offset beyond the
-            // end, and would go there when the list opens again.
+        let held = &mut tree.state.downcast_mut::<State>().held;
+        if let Some(hold) = &self.hold {
             let mut scroll = |to| {
                 let layout = Layout::new(&node);
                 scroll(content, state, layout, renderer, Axis::Vertical, to)
             };
-            let now = scroll(None).offset;
-            scroll(Some(now.min(settle.at_most)));
+            let now = scroll(None);
+            // When it is not where this hold left it, `update` tells that.
+            let left =
+                held.is_none_or(|(id, at)| id != hold.id || at.min(now.most()) == now.offset);
+            if left {
+                // Also when it is there: iced can have an offset beyond the end,
+                // and would go there when the list opens again.
+                scroll(Some(hold.to));
+                *held = Some((hold.id, scroll(None).offset));
+            }
+        } else {
+            *held = None;
         }
         let size = node.size();
         let limits = layout::Limits::new(Size::ZERO, size);
@@ -125,10 +158,6 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Stays<'_, Message
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        // Before a click that closes another list.
-        if let Some(done) = self.settle.as_mut().and_then(|s| s.done.take()) {
-            shell.publish(done);
-        }
         let cursor_of = cursors(layout, cursor);
         let children = self.children.iter_mut().zip(&mut tree.children);
         // The rows first, as they are on top.
@@ -140,6 +169,29 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Stays<'_, Message
             child.as_widget_mut().update(
                 tree, event, layout, cursor, renderer, clipboard, shell, viewport,
             );
+        }
+        let content = layout.children().next().unwrap();
+        let now = scroll(
+            &mut self.children[0],
+            &mut tree.children[0],
+            content,
+            renderer,
+            Axis::Vertical,
+            None,
+        );
+        let view = NavView {
+            top: now.offset,
+            size: content.bounds().size(),
+        };
+        let held = &mut tree.state.downcast_mut::<State>().held;
+        let by_user = held.is_some_and(|(_, at)| at != view.top);
+        if by_user || view != self.known {
+            shell.publish((self.scrolled)(view, by_user));
+            self.known = view;
+            *held = held.map(|(id, _)| (id, view.top));
+        }
+        if let Some(done) = self.hold.as_mut().and_then(|h| h.done.take()) {
+            shell.publish(done);
         }
     }
 

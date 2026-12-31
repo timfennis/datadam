@@ -131,12 +131,17 @@ pub enum Message {
     Toggle(Node),
     Select(Node),
     /// The navigator scrolled, or it or the tree got another size.
-    NavigatorScrolled(scrollable::Viewport),
+    NavigatorScrolled {
+        view: NavView,
+        /// Something else scrolled it than the app that holds a row in place.
+        by_user: bool,
+    },
     /// The app scrolled the navigator, so there has to be a new frame. It does
     /// not say where to: this can come after the user scrolled on.
     NavigatorRevealed,
-    /// The view of the navigator is where it stays after a list closed.
-    NavigatorSettled,
+    /// The view of the navigator is where it stays after a list changed, as asked
+    /// by the hold with this number.
+    NavigatorSettled(u64),
     Editor(TabId, text_editor::Action),
     /// Undo (or redo) the last edit in a tab's SQL editor.
     UndoEdit {

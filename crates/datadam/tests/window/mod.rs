@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use datadam::app::{App, Message};
 use datadam::ui::icon::Icon;
@@ -15,7 +16,7 @@ use iced::{Event, Point, Rectangle, Size, Task, mouse, window};
 use iced_test::core::clipboard;
 use iced_test::futures::futures::StreamExt;
 use iced_test::futures::futures::executor::block_on;
-use iced_test::runtime::user_interface::{Cache, UserInterface};
+use iced_test::runtime::user_interface::{Cache, State, UserInterface};
 use iced_test::runtime::{Action, task};
 use iced_test::selector::{Candidate, Selector};
 
@@ -35,6 +36,10 @@ pub struct Window {
     /// the last operation, such as moving the focus. Everything else here lays
     /// out the window again; the real one waits with that for the next message.
     pub focus_in_view: Option<f32>,
+    /// The time of the last frame.
+    pub now: Instant,
+    /// When the widgets want the next frame, after the last event.
+    pub next_frame: window::RedrawRequest,
 }
 
 impl Window {
@@ -48,6 +53,8 @@ impl Window {
             sent: Vec::new(),
             tasks: Vec::new(),
             focus_in_view: None,
+            now: Instant::now(),
+            next_frame: window::RedrawRequest::Wait,
         };
         // The app knows the size of its window from the first frame on.
         window.move_to(Point::ORIGIN);
@@ -63,13 +70,17 @@ impl Window {
                 &mut self.renderer,
             );
             let mut messages = Vec::new();
-            let _ = ui.update(
+            let (state, _) = ui.update(
                 &[event],
                 self.cursor,
                 &mut self.renderer,
                 &mut clipboard::Null,
                 &mut messages,
             );
+            self.next_frame = match state {
+                State::Updated { redraw_request, .. } => redraw_request,
+                State::Outdated => window::RedrawRequest::NextFrame,
+            };
             self.cache = ui.into_cache();
             for message in messages {
                 self.sent.push(message.clone());
@@ -265,38 +276,39 @@ impl Window {
 
     /// The next frame. Widgets also see the mouse then, without it moving.
     pub fn redraw(&mut self) {
-        let now = std::time::Instant::now();
+        self.redraw_at(Instant::now());
+    }
+
+    /// The frame at `now`.
+    pub fn redraw_at(&mut self, now: Instant) {
+        self.now = now;
         self.send(vec![Event::Window(window::Event::RedrawRequested(now))]);
     }
 
     /// The window as it looks now, with `scale` pixels to a point. What only
     /// looks at the mouse while it is drawn does not see it.
     pub fn pixels(&mut self, theme: &iced::Theme, scale: f32) -> Pixels {
-        self.pixels_at(theme, scale, std::time::Instant::now())
+        self.pixels_at(theme, scale, Instant::now())
     }
 
     /// The window as it looks in the frame at `now`.
-    pub fn pixels_at(
-        &mut self,
-        theme: &iced::Theme,
-        scale: f32,
-        now: std::time::Instant,
-    ) -> Pixels {
+    pub fn pixels_at(&mut self, theme: &iced::Theme, scale: f32, now: Instant) -> Pixels {
         self.draw(theme, scale, now, mouse::Cursor::Unavailable)
     }
 
     /// The same as `pixels`, with the mouse where it is.
     pub fn pixels_with_mouse(&mut self, theme: &iced::Theme) -> Pixels {
-        self.draw(theme, 1.0, std::time::Instant::now(), self.cursor)
+        self.draw(theme, 1.0, Instant::now(), self.cursor)
     }
 
     fn draw(
         &mut self,
         theme: &iced::Theme,
         scale: f32,
-        now: std::time::Instant,
+        now: Instant,
         cursor: mouse::Cursor,
     ) -> Pixels {
+        self.now = now;
         let mut ui = UserInterface::build(
             self.app.view(),
             self.size,

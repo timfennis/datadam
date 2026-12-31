@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 
+use super::navigator::Change;
 use super::*;
 use crate::ui::anim;
 use crate::ui::navigator::error_text;
@@ -72,6 +73,15 @@ pub struct Fold {
 /// Where in the view a row stays, below those of the levels above it.
 pub(super) fn place_at_top(row: &TreeRow) -> f32 {
     row.depth as f32 * ROW
+}
+
+impl TreeRow {
+    pub fn node(&self) -> Option<&Node> {
+        match &self.kind {
+            RowKind::Node(node) => Some(node),
+            _ => None,
+        }
+    }
 }
 
 impl Tree {
@@ -338,11 +348,10 @@ impl App {
             return;
         }
         let (from, arrow) = (self.folded(node), self.arrow_turned(node));
+        self.hold_view(node, Change::Folds);
         if open {
-            self.nav_closing.retain(|c| c.node != *node);
             self.expanded.insert(node.clone());
         } else {
-            self.nav_closes(node);
             self.expanded.remove(node);
         }
         self.fold(node.clone(), from, arrow);
@@ -351,6 +360,7 @@ impl App {
     /// Puts a loaded list below a node with `put`. When the node is open, the
     /// list folds open from the height of what was there.
     pub(super) fn list_arrives(&mut self, node: Node, put: impl FnOnce(&mut Self)) {
+        self.hold_view(&node, Change::Arrives);
         let (part, arrow) = (self.folded(&node), self.arrow_turned(&node));
         let before = match part > 0.0 {
             true => self.list_height(&node) * part,
@@ -362,6 +372,11 @@ impl App {
             let from = if after > before { before / after } else { 1.0 };
             self.fold(node, from, arrow);
         }
+    }
+
+    pub(super) fn is_folding(&self) -> bool {
+        let running = |fold: &Fold| self.motion.running(Some(fold.at), FOLD_MS);
+        self.folds.values().any(running)
     }
 
     fn fold(&mut self, node: Node, from: f32, arrow: f32) {

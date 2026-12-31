@@ -3,7 +3,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::discriminant;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use iced::mouse::Interaction;
@@ -22,7 +22,7 @@ use crate::ui::icon::{Icon, icon};
 use crate::ui::place::one_line;
 use crate::ui::row_light::row_light;
 use crate::ui::rows_at::{LineAt, RowAt, rows_at};
-use crate::ui::stays::{Settle, stays};
+use crate::ui::stays::{Hold, stays};
 use crate::ui::style;
 use crate::ui::text_width::{measure, shorten, shorten_lines, shorten_middle};
 use crate::ui::thin_scroll::thin_scroll;
@@ -109,7 +109,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 /// Where a view of a tree starts, limited to what the tree has: it can have
 /// become shorter since `top` was right.
-fn limit_top(top: f32, tree_height: f32, view_height: f32) -> f32 {
+pub(crate) fn limit_top(top: f32, tree_height: f32, view_height: f32) -> f32 {
     top.min(tree_height + BOTTOM - view_height).max(0.0)
 }
 
@@ -130,9 +130,9 @@ fn tree<'a>(app: &'a App, room: Size) -> Element<'a, Message> {
     let lines = lines.collect();
     let height = tree.height;
     let mut tables = Tables::default();
-    let settles = app.nav_settles(&tree);
-    let at_most = settles.map_or(f32::INFINITY, |(at_most, _)| at_most);
-    let top = limit_top(app.nav_view.top.min(at_most), height, room.height);
+    let held = app.nav_held(&tree);
+    let top = held.map_or(app.nav_view.top, |held| held.top);
+    let top = limit_top(top, height, room.height);
 
     // iced scrolls by whole pixels.
     let pinned = tree.pinned(top.round());
@@ -164,14 +164,16 @@ fn tree<'a>(app: &'a App, room: Size) -> Element<'a, Message> {
     let rows = scrollable(container(rows).padding(iced::Padding::ZERO.bottom(BOTTOM)))
         .direction(Direction::Vertical(Scrollbar::hidden()))
         .id(scroll_id())
-        .on_scroll(Message::NavigatorScrolled)
         .height(Fill)
         .width(Fill);
-    let settle = settles.map(|(at_most, last)| Settle {
-        at_most,
-        done: last.then_some(Message::NavigatorSettled),
+    let hold = held.map(|held| Hold {
+        id: held.id,
+        to: top,
+        done: held.last.then_some(Message::NavigatorSettled(held.id)),
     });
-    thin_scroll(stays(rows, stay, settle), app.motion.enabled)
+    let scrolled = |view, by_user| Message::NavigatorScrolled { view, by_user };
+    let rows = stays(rows, stay, hold, app.nav_view, scrolled);
+    thin_scroll(rows, app.motion.enabled)
 }
 
 /// What makes a row the same one after the rows above it came or went.
@@ -595,10 +597,6 @@ pub(crate) struct Reveal {
     pub row: usize,
     /// How much of the top of the view is covered when it is there.
     pub covered: f32,
-    /// Only when the view shows a part of one of these, from top to bottom.
-    pub seen_at: Option<Vec<(f32, f32)>>,
-    /// The offset that was last asked in this way.
-    pub asked: Arc<Mutex<f32>>,
 }
 
 /// The heights and the offset are those of the moment that it happens: the app
@@ -623,35 +621,14 @@ pub(crate) fn reveal(reveal: Reveal) -> iced::Task<Message> {
             &mut self,
             id: Option<&iced::widget::Id>,
             bounds: Rectangle,
-            content: Rectangle,
+            _content: Rectangle,
             translation: Vector,
             state: &mut dyn Scrollable,
         ) {
             if id != Some(&scroll_id()) {
                 return;
             }
-            let Reveal {
-                tree,
-                row,
-                covered,
-                seen_at,
-                asked,
-            } = &mut self.to;
-            let mut asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(places) = seen_at {
-                // On its way to the offset that was asked, or where the user is.
-                let end = (content.height - bounds.height).max(0.0);
-                let on_its_way = (translation.y - asked.min(end)).abs() < 1.0;
-                let goes_to = if on_its_way { *asked } else { translation.y };
-                let seen = |(top, bottom): &(f32, f32)| {
-                    [translation.y, goes_to]
-                        .iter()
-                        .any(|from| *bottom > from + *covered && *top < from + bounds.height)
-                };
-                if !places.iter().any(seen) {
-                    return;
-                }
-            }
+            let Reveal { tree, row, covered } = &mut self.to;
             tree.fit(bounds.width);
             let row = &tree.rows[*row];
             let (top, bottom) = (row.top - *covered, row.top + row.height);
@@ -659,10 +636,9 @@ pub(crate) fn reveal(reveal: Reveal) -> iced::Task<Message> {
             // Also when it stays: iced can still have an offset below the end
             // from before, and would go there when a list opens.
             let to = scroll_to_show(top, bottom, from, bounds.height);
-            *asked = to.unwrap_or(translation.y);
             state.scroll_to(AbsoluteOffset {
                 x: None,
-                y: Some(*asked),
+                y: Some(to.unwrap_or(translation.y)),
             });
             self.done = true;
         }

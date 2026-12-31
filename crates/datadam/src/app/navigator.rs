@@ -13,13 +13,36 @@ pub(super) fn parent_of(node: &Node) -> Option<Node> {
     }
 }
 
-/// A node of which the list closes, until the view is settled.
+/// A row that stays where it is on the screen while lists around it change.
 #[derive(Debug)]
-pub(super) struct Closing {
-    pub node: Node,
-    /// Its row was one of those that stay at the top, and goes to its own place
-    /// without moving.
-    stayed: bool,
+pub(super) struct Hold {
+    /// Another number for each, so the view knows a new one.
+    id: u64,
+    node: Node,
+    /// From the top of the view to its own place, which can be above that.
+    own: f32,
+    /// To where it shows. Not the same when it stays at the top.
+    at: f32,
+    /// How far it was open.
+    open: f32,
+}
+
+/// What happens to the list below a node.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Change {
+    Folds,
+    Arrives,
+    /// By something short, at once.
+    Replaced,
+}
+
+/// Where the view is while a row is held.
+#[derive(Clone, Copy)]
+pub struct Held {
+    pub id: u64,
+    pub top: f32,
+    /// Nothing folds anymore, so this is the last time.
+    pub last: bool,
 }
 
 impl App {
@@ -74,97 +97,122 @@ impl App {
         }
     }
 
-    pub(super) fn navigator_scrolled(&mut self, viewport: scrollable::Viewport) -> Task<Message> {
-        self.nav_view = NavView {
-            top: viewport.absolute_offset().y,
-            size: viewport.bounds().size(),
-        };
+    pub(super) fn navigator_scrolled(&mut self, view: NavView, by_user: bool) -> Task<Message> {
+        self.nav_view = view;
+        if by_user && let Some(hold) = self.nav_hold.take() {
+            // From here on.
+            self.hold_view(&hold.node, Change::Folds);
+        }
         Task::none()
     }
 
-    /// Has to come before the list of a node goes.
-    pub(super) fn nav_closes(&mut self, node: &Node) {
+    /// Has to come before the list of a node changes. What the user looks at stays
+    /// where it is: the node, or the selected row when a list arrives above it, or
+    /// else the first row in view.
+    pub(super) fn hold_view(&mut self, node: &Node, change: Change) {
+        if self.nav_view.size.height <= 0.0 {
+            return;
+        }
         let tree = self.tree(self.nav_width());
-        let pinned = tree.pinned(self.nav_view.top);
-        let kind = RowKind::Node(node.clone());
-        let stayed = pinned.iter().any(|(row, _)| tree.rows[*row].kind == kind);
-        self.nav_closing.retain(|c| c.node != *node);
-        self.nav_closing.push(Closing {
-            node: node.clone(),
-            stayed,
+        let top = self.nav_top(&tree);
+        let pinned = tree.pinned(top);
+        let covered = pinned.iter().map(|(_, at)| at + ROW).fold(0.0, f32::max);
+        let bottom = top + self.nav_view.size.height;
+        let nodes = tree.rows.iter().filter_map(|row| Some((row.node()?, row)));
+        let mut in_view = nodes
+            .skip_while(|(_, row)| row.top + row.shown <= top + covered)
+            .take_while(|(_, row)| row.top < bottom)
+            .map(|(node, row)| (node, row, row.top - top));
+        // The database before its connection.
+        let mut stay = pinned.iter().rev().filter_map(|(row, at)| {
+            let row = &tree.rows[*row];
+            Some((row.node()?, row, *at))
         });
-    }
-
-    /// While lists close: how far the view may be scrolled at most, and whether
-    /// they are closed now. The rows below a row that stays come up to it, and
-    /// then the view goes back with them.
-    pub fn nav_settles(&self, tree: &Tree) -> Option<(f32, bool)> {
-        let last = self.nav_closing.iter().all(|c| self.folded(&c.node) == 0.0);
-        let limit = |closing: &Closing| {
-            let kind = RowKind::Node(closing.node.clone());
-            let row = tree.rows.iter().position(|r| r.kind == kind)?;
-            Some(tree.list_end(row) - ROW - place_at_top(&tree.rows[row]))
+        let selected = in_view
+            .clone()
+            .find(|(n, ..)| Some(*n) == self.selected.as_ref());
+        let changed = stay.clone().chain(in_view.clone()).find(|r| r.0 == node);
+        let first = match change {
+            Change::Arrives => selected.or(changed),
+            Change::Folds | Change::Replaced => changed.or(selected),
         };
-        let stayed = self.nav_closing.iter().filter(|c| c.stayed);
-        let at_most = stayed.filter_map(limit).fold(f32::INFINITY, f32::min);
-        (!self.nav_closing.is_empty()).then_some((at_most, last))
+        let found = first.or_else(|| in_view.next()).or_else(|| stay.next());
+        let hold = found.map(|(held, row, at)| {
+            let (own, at) = match change {
+                // Too little is left below it to be anywhere but at its own place.
+                Change::Replaced if held == node => {
+                    let own = at.max(place_at_top(row));
+                    (own, own)
+                }
+                _ => (row.top - top, at),
+            };
+            Hold {
+                id: self.nav_holds + 1,
+                node: held.clone(),
+                own,
+                at,
+                open: self.folded(held),
+            }
+        });
+        self.nav_holds += 1;
+        self.nav_hold = hold;
     }
 
-    pub(super) fn navigator_settled(&mut self) -> Task<Message> {
-        let mut closing = std::mem::take(&mut self.nav_closing);
-        closing.retain(|c| self.folded(&c.node) > 0.0);
-        self.nav_closing = closing;
+    /// How far the view is scrolled in this tree.
+    fn nav_top(&self, tree: &Tree) -> f32 {
+        let top = self.nav_held(tree).map_or(self.nav_view.top, |h| h.top);
+        ui::navigator::limit_top(top, tree.height, self.nav_view.size.height).round()
+    }
+
+    /// Where the view has to be for the row that is held.
+    pub fn nav_held(&self, tree: &Tree) -> Option<Held> {
+        let hold = self.nav_hold.as_ref()?;
+        let row = tree.rows.iter().position(|r| r.node() == Some(&hold.node));
+        let top = row.map_or(self.nav_view.top, |i| {
+            let row = &tree.rows[i];
+            // When its list closes, the rows below come up to it, and then the
+            // view goes back with them. A row that was pushed out comes back.
+            let at = if hold.open > 0.0 && !self.is_open(&hold.node) {
+                let part = self.folded(&hold.node) / hold.open;
+                ui::anim::lerp(hold.at.max(place_at_top(row)), hold.at, part)
+            } else {
+                hold.at
+            };
+            (row.top - hold.own).min(tree.list_end(i) - ROW - at)
+        });
+        Some(Held {
+            id: hold.id,
+            top,
+            last: !self.is_folding(),
+        })
+    }
+
+    pub(super) fn navigator_settled(&mut self, id: u64) -> Task<Message> {
+        if self.nav_hold.as_ref().is_some_and(|h| h.id == id) && !self.is_folding() {
+            self.nav_hold = None;
+        }
         Task::none()
     }
 
-    /// The view is where the selected row is, whatever closes.
+    /// The view is where the selected row is, whatever changes.
     pub(super) fn navigator_revealed(&mut self) -> Task<Message> {
-        self.nav_closing.clear();
+        self.nav_hold = None;
         Task::none()
     }
 
     /// Scrolls the navigator so all of the selected row is in view, when the
     /// lists that fold now are done.
     pub fn reveal_selected(&self) -> Task<Message> {
-        self.reveal_if_seen_at(None)
-    }
-
-    /// Does `change`, which can put rows above the selected one. When that was in
-    /// view, it stays there.
-    pub(super) fn keep_in_view(&mut self, change: impl FnOnce(&mut Self)) {
-        let place = |app: &Self, tree: Tree| {
-            let row = &tree.rows[app.selected_row(&tree)?];
-            Some((row.top, row.top + row.height))
-        };
-        let width = self.nav_width();
-        let now = place(self, self.tree(width));
-        let done = place(self, self.tree_after_folds(width));
-        change(self);
-        // Without a width the height of an error is not known.
-        if width.is_infinite() || place(self, self.tree_after_folds(width)) != done {
-            let seen_at = now.into_iter().chain(done).collect();
-            let task = self.reveal_if_seen_at(Some(seen_at));
-            self.tasks.push(task);
-        }
-    }
-
-    fn reveal_if_seen_at(&self, seen_at: Option<Vec<(f32, f32)>>) -> Task<Message> {
         let tree = self.tree_after_folds(f32::INFINITY);
-        let Some(row) = self.selected_row(&tree) else {
+        let selected = |r: &TreeRow| r.node().is_some() && r.node() == self.selected.as_ref();
+        let Some(row) = tree.rows.iter().position(selected) else {
             return Task::none();
         };
         ui::navigator::reveal(Reveal {
             covered: place_at_top(&tree.rows[row]),
             tree,
             row,
-            seen_at,
-            asked: self.nav_asked.clone(),
         })
-    }
-
-    fn selected_row(&self, tree: &Tree) -> Option<usize> {
-        let selected = RowKind::Node(self.selected.clone()?);
-        tree.rows.iter().position(|r| r.kind == selected)
     }
 
     /// The width of the tree, or an infinite one as long as it is not known.
